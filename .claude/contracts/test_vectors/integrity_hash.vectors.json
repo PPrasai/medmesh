@@ -1,0 +1,44 @@
+{
+  "description": "Canonical transfer payload + Transfer Integrity Hash (ADR-0008). The payload is a deterministic POSIX ustar archive of DICOM Part-10 instances, sorted ascending by SOPInstanceUID, uncompressed, with normalized headers (mtime=0, uid=gid=0, mode=0644, empty owner/group). The hash is SHA-256 over that byte stream. Two independent implementations MUST produce the same hash for the same instance set. Proves UC-2 (verify) and UC-6 (mismatch abort). Concrete byte fixtures live next to the medmesh-transfer tests; these are the behavioral assertions.",
+  "proven_by": "medmesh-transfer",
+  "canonical_rules": {
+    "archive_format": "ustar",
+    "entry_order": "ascending by SOPInstanceUID",
+    "compression": "none (compression, if any, wraps transport OUTSIDE the hashed bytes)",
+    "normalized_header": { "mtime": 0, "uid": 0, "gid": 0, "mode": "0644", "uname": "", "gname": "" },
+    "hash": "SHA-256 over the archive byte stream, lowercase hex"
+  },
+  "cases": [
+    {
+      "name": "hash is deterministic regardless of input file order",
+      "instances_presented_order_A": ["1.2.840.3", "1.2.840.1", "1.2.840.2"],
+      "instances_presented_order_B": ["1.2.840.1", "1.2.840.2", "1.2.840.3"],
+      "expect": { "hash_equal_across_A_and_B": true, "reason": "canonical sort by SOPInstanceUID makes order irrelevant" }
+    },
+    {
+      "name": "hash is deterministic regardless of source file mtime/permissions",
+      "instances": ["1.2.840.1"],
+      "variant_1": { "mtime": 1700000000, "mode": "0600" },
+      "variant_2": { "mtime": 0, "mode": "0755" },
+      "expect": { "hash_equal_across_variants": true, "reason": "headers are normalized before hashing" }
+    },
+    {
+      "name": "different instance bytes produce a different hash",
+      "instances_a": ["1.2.840.1@bytesA"],
+      "instances_b": ["1.2.840.1@bytesB"],
+      "expect": { "hash_equal": false }
+    },
+    {
+      "name": "consumer accepts a matching hash and proceeds to import",
+      "expected_hash": "match",
+      "recomputed_hash": "match",
+      "expect": { "import": true, "event": "TransferCompleted (after receipt)" }
+    },
+    {
+      "name": "consumer aborts import on hash mismatch (UC-6)",
+      "expected_hash": "abc...",
+      "recomputed_hash": "def...",
+      "expect": { "import": false, "audit_event": "TransferFailed", "ledger_event": "none", "session_status": "FAILED", "custodian_notified": true }
+    }
+  ]
+}

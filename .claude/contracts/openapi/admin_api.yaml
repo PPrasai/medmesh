@@ -1,0 +1,177 @@
+# MedMesh admin/ops REST API — the local administrative surface (NOT the federation protocol).
+# Auth: every mutating path requires the bearer operator token (ADR-0012). /health and /metrics
+# are unauthenticated and bound separately. Binds to loopback by default; non-loopback needs TLS.
+# This is the executable contract for medmesh-api; handlers are verified against it.
+openapi: 3.0.3
+info:
+  title: MedMesh Admin API
+  version: 1.0.0
+  description: >
+    Local administration and integration surface for a MedMesh node. Never carries DICOM pixel
+    data or PHI. See specs/07_security.md §4.
+servers:
+  - url: http://127.0.0.1:8080
+    description: Loopback (default). Public exposure requires TLS.
+security:
+  - bearerAuth: []
+paths:
+  /health:
+    get:
+      summary: Node health and operating mode
+      operationId: getHealth
+      security: []          # unauthenticated
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Health" }
+  /studies:
+    post:
+      summary: Register a study with the federation (Custodian)
+      operationId: registerStudy
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/RegisterStudyInput" }
+      responses:
+        "201": { description: Registered, content: { application/json: { schema: { $ref: "#/components/schemas/Study" } } } }
+        "400": { description: Validation error, content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
+        "401": { description: Missing/invalid operator token, content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
+    get:
+      summary: List registered studies (metadata only, no PHI)
+      operationId: listStudies
+      responses:
+        "200": { description: OK, content: { application/json: { schema: { type: array, items: { $ref: "#/components/schemas/Study" } } } } }
+        "401": { description: Unauthorized, content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
+  /studies/{federationStudyId}/grants:
+    post:
+      summary: Grant access to a consumer org (Custodian; grant-first or in response to a request)
+      operationId: grantAccess
+      parameters:
+        - { name: federationStudyId, in: path, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/GrantAccessInput" }
+      responses:
+        "202": { description: Grant accepted and queued to the ledger, content: { application/json: { schema: { $ref: "#/components/schemas/Grant" } } } }
+        "400": { description: Validation error, content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
+        "401": { description: Unauthorized, content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
+        "404": { description: Unknown study, content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
+  /grants/{grantId}/revoke:
+    post:
+      summary: Revoke an active grant (Custodian)
+      operationId: revokeAccess
+      parameters:
+        - { name: grantId, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        "202": { description: Revocation accepted and queued, content: { application/json: { schema: { $ref: "#/components/schemas/Grant" } } } }
+        "401": { description: Unauthorized, content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
+        "404": { description: Unknown/!active grant, content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
+  /transfers:
+    get:
+      summary: View transfer session status
+      operationId: listTransfers
+      responses:
+        "200": { description: OK, content: { application/json: { schema: { type: array, items: { $ref: "#/components/schemas/Transfer" } } } } }
+        "401": { description: Unauthorized, content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
+  /audit:
+    get:
+      summary: View local audit history (no PHI)
+      operationId: getAudit
+      responses:
+        "200": { description: OK, content: { application/json: { schema: { type: array, items: { $ref: "#/components/schemas/AuditEntry" } } } } }
+        "401": { description: Unauthorized, content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
+  /organizations:
+    get:
+      summary: List trusted organizations (ledger-derived membership cache)
+      operationId: listOrganizations
+      responses:
+        "200": { description: OK, content: { application/json: { schema: { type: array, items: { $ref: "#/components/schemas/Organization" } } } } }
+        "401": { description: Unauthorized, content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      description: Operator token (admin_api_token). Distinct from all signing keys (ADR-0012).
+  schemas:
+    Health:
+      type: object
+      required: [mode, orthanc, ledger, peers]
+      properties:
+        mode: { type: string, enum: [STARTING, LOCAL_ONLY, READY] }
+        orthanc: { type: string, enum: [up, down] }
+        ledger: { type: string, enum: [up, down] }
+        peers: { type: integer, minimum: 0 }
+    RegisterStudyInput:
+      type: object
+      required: [local_pacs_reference, source_pacs]
+      additionalProperties: false
+      properties:
+        local_pacs_reference: { type: string, minLength: 1, description: "Orthanc ID / Study Instance UID (stays local)." }
+        source_pacs: { type: string, minLength: 1 }
+        modality: { type: string, description: "Technical, non-PHI." }
+    Study:
+      type: object
+      required: [federation_study_id, local_pacs_reference, custodian_org_id, source_pacs, created_at]
+      properties:
+        federation_study_id: { type: string, format: uuid }
+        local_pacs_reference: { type: string }
+        custodian_org_id: { type: string, format: uuid }
+        modality: { type: string }
+        source_pacs: { type: string }
+        created_at: { type: string, format: date-time }
+    GrantAccessInput:
+      type: object
+      required: [consumer_org_id]
+      additionalProperties: false
+      properties:
+        consumer_org_id: { type: string, format: uuid }
+        in_response_to: { type: string, format: uuid, nullable: true, description: "TransferRequested operation_id (request-first) or null (grant-first). ADR-0002." }
+    Grant:
+      type: object
+      required: [grant_id, federation_study_id, to_org, status, granted_at]
+      properties:
+        grant_id: { type: string, format: uuid }
+        federation_study_id: { type: string, format: uuid }
+        to_org: { type: string, format: uuid }
+        status: { type: string, enum: [ACTIVE, REVOKED, EXPIRED] }
+        granted_at: { type: string, format: date-time }
+        revoked_at: { type: string, format: date-time, nullable: true }
+    Transfer:
+      type: object
+      required: [transfer_id, federation_study_id, status, bytes_transferred]
+      properties:
+        transfer_id: { type: string, format: uuid }
+        federation_study_id: { type: string, format: uuid }
+        status: { type: string, enum: [PENDING, IN_PROGRESS, COMPLETED, FAILED] }
+        bytes_transferred: { type: integer, minimum: 0 }
+        total_bytes: { type: integer, minimum: 0, nullable: true }
+        integrity_hash: { type: string, pattern: "^[0-9a-f]{64}$", nullable: true }
+    AuditEntry:
+      type: object
+      required: [event_id, event_type, actor, timestamp]
+      properties:
+        event_id: { type: string, format: uuid }
+        event_type: { type: string }
+        actor: { type: string }
+        federation_study_id: { type: string, format: uuid, nullable: true }
+        timestamp: { type: string, format: date-time }
+        ledger_reference: { type: string, nullable: true }
+    Organization:
+      type: object
+      required: [organization_id, name, trust_status]
+      properties:
+        organization_id: { type: string, format: uuid }
+        name: { type: string }
+        trust_status: { type: string, enum: [PENDING, TRUSTED, SUSPENDED] }
+    Error:
+      type: object
+      required: [field, message]
+      properties:
+        field: { type: string }
+        message: { type: string }

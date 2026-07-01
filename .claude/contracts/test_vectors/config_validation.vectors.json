@@ -1,0 +1,63 @@
+{
+  "description": "Config fail-fast validation (spec 03, ADR-0013). Valid config starts the node; any invalid/missing required field prevents startup with NO partial init. Proves UC-12. medmesh-config validates the fully-resolved (CLI>env>TOML) config against config.schema.json plus the cross-field/reachability rules below.",
+  "schema": "contracts/schemas/config.schema.json",
+  "proven_by": "medmesh-config",
+  "cases": [
+    {
+      "name": "valid minimal config starts",
+      "mutations": {},
+      "expect": { "valid": true }
+    },
+    {
+      "name": "missing node_id fails fast",
+      "mutations": { "node_identity.node_id": "__delete__" },
+      "expect": { "valid": false, "errorField": "node_identity.node_id" }
+    },
+    {
+      "name": "non-UUID organization_id rejected",
+      "mutations": { "node_identity.organization_id": "not-a-uuid" },
+      "expect": { "valid": false, "errorField": "node_identity.organization_id" }
+    },
+    {
+      "name": "chunk_size_max < chunk_size_min rejected (cross-field)",
+      "mutations": { "transport_limits.chunk_size_min_bytes": 1048576, "transport_limits.chunk_size_max_bytes": 65536 },
+      "expect": { "valid": false, "errorField": "transport_limits.chunk_size_max_bytes", "reason": "max_less_than_min" }
+    },
+    {
+      "name": "malformed listen multiaddr rejected",
+      "mutations": { "networking.listen_addresses": ["tcp://oops"] },
+      "expect": { "valid": false, "errorField": "networking.listen_addresses" }
+    },
+    {
+      "name": "empty bootstrap_peers is allowed (degraded/local-only startup)",
+      "mutations": { "networking.bootstrap_peers": [] },
+      "expect": { "valid": true }
+    },
+    {
+      "name": "non-loopback admin bind without TLS rejected (ADR-0012)",
+      "mutations": { "admin_api.bind_addr": "0.0.0.0:8080", "security.tls_enabled": false },
+      "expect": { "valid": false, "errorField": "admin_api.bind_addr", "reason": "public_bind_requires_tls" }
+    },
+    {
+      "name": "tls_enabled without certificate_path rejected",
+      "mutations": { "security.tls_enabled": true, "security.certificate_path": null },
+      "expect": { "valid": false, "errorField": "security.certificate_path" }
+    },
+    {
+      "name": "unresolvable node private key source fails fast (key must materialize)",
+      "mutations": { "node_identity.node_private_key_source": { "env_var": "MEDMESH_MISSING_KEY_ENV" } },
+      "key_env_present": false,
+      "expect": { "valid": false, "errorField": "node_identity.node_private_key_source", "reason": "key_not_loadable" }
+    },
+    {
+      "name": "unknown/extra field rejected (no hidden config)",
+      "mutations": { "surprise_flag": true },
+      "expect": { "valid": false, "reason": "additional_properties_forbidden" }
+    },
+    {
+      "name": "metrics_enabled without metrics_bind_addr rejected",
+      "mutations": { "observability.metrics_enabled": true, "observability.metrics_bind_addr": null },
+      "expect": { "valid": false, "errorField": "observability.metrics_bind_addr" }
+    }
+  ]
+}

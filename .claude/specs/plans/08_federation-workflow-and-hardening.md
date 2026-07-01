@@ -1,0 +1,62 @@
+# 08 — Full federation workflow + operational readiness + hardening
+
+Linked intent: all of `.claude/specs/` — this milestone proves the ★ critical flows in
+`01_use_cases.md` end-to-end on real wiring and prepares for publication.
+Linked contracts: every file in `.claude/contracts/`; `03_runtime.md` (compose, smoke)
+Milestone order: ADR-0006 (M8 of 8). Combines the original ops-readiness + hardening milestones.
+
+## Tasks
+
+### T1 — End-to-end two-node federation (all ★ flows on real wiring)
+- **Precondition:** M7 complete.
+- **Change:** stand up the two-node topology (`node-a`, `node-b`) from `03_runtime.md` with real
+  transport, real transfer, real (or containerized) Orthanc, and the `--dev` Substrate node.
+  Wire the complete referral workflow: register → (request/grant, both orderings) → transfer →
+  verify → complete → revoke → deletion-ack.
+- **Acceptance:** one integration test per ★ flow (UC-1..UC-9) drives it end-to-end through real
+  wiring; both nodes derive identical history. These are the tests the verify gate's integration
+  step runs.
+- **Risk / notes:** this is the seam-catcher milestone — unit-green was never "done".
+
+### T2 — Operational readiness: health, metrics, audit, diagnostics
+- **Precondition:** T1.
+- **Change:** complete `medmesh-api` read endpoints (`/transfers`, `/audit`, `/organizations`,
+  `/health` with real mode + peer/orthanc/ledger status) per `openapi/admin_api.yaml`; expose
+  metrics on the separate bound port; implement the Health Monitor background service.
+- **Acceptance:** OpenAPI-conformance test for every endpoint (auth required on mutating paths,
+  200 shapes match schemas); `/health` reflects real dependency status when a dep is toggled.
+- **Risk / notes:** audit endpoint must expose no PHI — assert on the response shape.
+
+### T3 — Containerization + one-command up + smoke (03_runtime)
+- **Precondition:** T1.
+- **Change:** author `app/docker-compose.yml` (dev) and `app/docker-compose.prod.yml` (prod
+  parity: TLS/proxy, no debug ports, env secrets) and `app/.env.example` with every variable from
+  `03_runtime.md`. Add the boot smoke check to the verify gate.
+- **Acceptance:** from a clean checkout, `docker compose -f app/docker-compose.yml up --build`
+  brings both nodes up; `curl -fsS localhost:8080/health` returns 200/READY and node-a lists
+  node-b as a peer. Prod compose builds and boots. Placeholder scan finds nothing.
+- **Risk / notes:** build success ≠ running app — the gate boots the stack, not just builds it.
+
+### T4 — Security review + key lifecycle checks
+- **Precondition:** T1.
+- **Change:** verify the three-key model end-to-end (ADR-0011): node key ≠ org key ≠ TLS; peer
+  transport is Noise (no TLS); admin API requires the operator token. Add tests for org key
+  rotation and suspension propagation (from M7). Run `cargo audit`/`cargo deny` in the gate.
+- **Acceptance:** tests prove: a forged peer is rejected; an unauthenticated admin mutation is
+  401; a suspended org cannot transact; a rotated org key is accepted only after its on-ledger
+  event. `cargo audit` clean (or documented waivers).
+- **Risk / notes:** these are the review's security-critical majors (M2, M6, M7, M8) made
+  executable — required before any non-test deployment.
+
+### T5 — Hardening: docs, performance baseline, final gate
+- **Precondition:** T1–T4.
+- **Change:** finalize README + `.env.example` (no template text), document public interfaces,
+  capture a performance baseline (transfer throughput, memory ceiling), remove any placeholder
+  implementations, and confirm all architectural invariants (`04_architecture.md` §6) hold.
+- **Acceptance:** full `./verify.sh` green including integration + placeholder scan; the DoD
+  checklist in `CLAUDE.md §5b` is satisfied for every ★ flow; no known critical defects.
+- **Risk / notes:** "ready for public release" = the whole DoD, not just passing tests.
+
+## Out of scope for this plan
+FHIR/RIS, AI workflows, alternative PACS adapters, multi-region HA, decentralized governance,
+web admin UI — all future work per `00_overview.md` non-goals.

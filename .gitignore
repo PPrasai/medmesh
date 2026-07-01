@@ -1,0 +1,16 @@
+# Rust build output
+/app/target/
+**/target/
+# Spike lane is disposable (keep only its README)
+/.claude/spikes/*
+!/.claude/spikes/README.md
+# Local env / secrets
+.env
+*.key
+*.pem
+# Node spool / local state (runtime)
+/app/.data/
+/app/spool/
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm

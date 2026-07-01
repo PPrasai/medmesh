@@ -1,0 +1,153 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://medmesh.dev/contracts/events.schema.json",
+  "title": "MedMesh canonical commands, events, and ledger ownership",
+  "description": "THE single source of truth for the command/event vocabulary (resolves review blocker B1; decisions.md ADR-0001). Commands and events are disjoint sets. On-ledger events are committed, signed, and validated; local audit events never reach the ledger (ADR-0010). No 'LedgerCommitted' event exists — ledger commit is a LedgerPort confirmation.",
+  "$defs": {
+    "Uuid": { "type": "string", "format": "uuid" },
+    "Sha256Hex": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+    "SignatureHex": { "type": "string", "pattern": "^[0-9a-f]{128}$", "description": "Ed25519 signature, 64 bytes hex" },
+    "Timestamp": { "type": "string", "format": "date-time" },
+
+    "Command": {
+      "type": "string",
+      "description": "Requests an action. Disjoint from Event.",
+      "enum": [
+        "Handshake",
+        "Heartbeat",
+        "Disconnect",
+        "RegisterStudy",
+        "RequestTransfer",
+        "GrantAccess",
+        "AcceptTransfer",
+        "RejectTransfer",
+        "RevokeAccess",
+        "RequestDeletion"
+      ]
+    },
+
+    "OnLedgerEvent": {
+      "type": "string",
+      "description": "Committed to the consortium ledger; signed by its writer; validated per ledger_invariants.vectors.json.",
+      "enum": [
+        "StudyRegistered",
+        "TransferRequested",
+        "AccessGranted",
+        "TransferCompleted",
+        "AccessRevoked",
+        "DeletionAcknowledged"
+      ]
+    },
+
+    "LocalAuditEvent": {
+      "type": "string",
+      "description": "Recorded in the node's local audit_log only; NEVER committed to the ledger.",
+      "enum": [
+        "TransferStarted",
+        "TransferProgress",
+        "TransferFailed",
+        "ConnectionEstablished",
+        "ConnectionLost"
+      ]
+    },
+
+    "LedgerWriter": {
+      "type": "string",
+      "enum": ["Custodian", "Consumer"],
+      "description": "The single organization role that submits a given on-ledger event."
+    },
+
+    "ledgerOwnership": {
+      "description": "Non-schema reference table: exactly one writer per on-ledger event (spec 05 §8).",
+      "const": {
+        "StudyRegistered": "Custodian",
+        "TransferRequested": "Consumer",
+        "AccessGranted": "Custodian",
+        "TransferCompleted": "Custodian",
+        "AccessRevoked": "Custodian",
+        "DeletionAcknowledged": "Consumer"
+      }
+    },
+
+    "LedgerEventBase": {
+      "type": "object",
+      "description": "Common fields every on-ledger event carries. PHI MUST NOT appear anywhere in an event.",
+      "required": ["event_type", "operation_id", "federation_study_id", "writer_org_id", "timestamp", "writer_signature"],
+      "properties": {
+        "event_type": { "$ref": "#/$defs/OnLedgerEvent" },
+        "operation_id": { "$ref": "#/$defs/Uuid", "description": "Idempotency key; duplicates rejected (ADR-0004)." },
+        "federation_study_id": { "$ref": "#/$defs/Uuid" },
+        "writer_org_id": { "$ref": "#/$defs/Uuid" },
+        "timestamp": { "$ref": "#/$defs/Timestamp" },
+        "protocol_version": { "type": "string", "pattern": "^\\d+\\.\\d+\\.\\d+$", "default": "1.0.0" },
+        "writer_signature": { "$ref": "#/$defs/SignatureHex" }
+      },
+      "$comment": "PHI firewall: no patient_name, birth_date, accession_number, study_description, dicom, or report fields are permitted. Each concrete event sets `unevaluatedProperties: false`, which (unlike `additionalProperties`) correctly permits the inherited base fields while rejecting any undeclared field."
+    },
+
+    "StudyRegistered": {
+      "type": "object",
+      "allOf": [{ "$ref": "#/$defs/LedgerEventBase" }],
+      "properties": { "event_type": { "const": "StudyRegistered" } },
+      "unevaluatedProperties": false
+    },
+    "TransferRequested": {
+      "type": "object",
+      "allOf": [{ "$ref": "#/$defs/LedgerEventBase" }],
+      "properties": {
+        "event_type": { "const": "TransferRequested" },
+        "consumer_org_id": { "$ref": "#/$defs/Uuid" }
+      },
+      "required": ["consumer_org_id"],
+      "unevaluatedProperties": false
+    },
+    "AccessGranted": {
+      "type": "object",
+      "allOf": [{ "$ref": "#/$defs/LedgerEventBase" }],
+      "properties": {
+        "event_type": { "const": "AccessGranted" },
+        "consumer_org_id": { "$ref": "#/$defs/Uuid" },
+        "in_response_to": {
+          "oneOf": [{ "$ref": "#/$defs/Uuid" }, { "type": "null" }],
+          "description": "operation_id of a TransferRequested (request-first) or null (grant-first). ADR-0002."
+        }
+      },
+      "required": ["consumer_org_id"],
+      "unevaluatedProperties": false
+    },
+    "TransferCompleted": {
+      "type": "object",
+      "allOf": [{ "$ref": "#/$defs/LedgerEventBase" }],
+      "properties": {
+        "event_type": { "const": "TransferCompleted" },
+        "consumer_org_id": { "$ref": "#/$defs/Uuid" },
+        "grant_operation_id": { "$ref": "#/$defs/Uuid", "description": "Must reference an ACTIVE AccessGranted (gating invariant, ADR-0002)." },
+        "transfer_integrity_hash": { "$ref": "#/$defs/Sha256Hex", "description": "SHA-256 over the canonical payload (ADR-0008)." },
+        "consumer_receipt_signature": { "$ref": "#/$defs/SignatureHex", "description": "Consumer's signed receipt (dual-signature non-repudiation)." }
+      },
+      "required": ["consumer_org_id", "grant_operation_id", "transfer_integrity_hash", "consumer_receipt_signature"],
+      "unevaluatedProperties": false
+    },
+    "AccessRevoked": {
+      "type": "object",
+      "allOf": [{ "$ref": "#/$defs/LedgerEventBase" }],
+      "properties": {
+        "event_type": { "const": "AccessRevoked" },
+        "consumer_org_id": { "$ref": "#/$defs/Uuid" },
+        "grant_operation_id": { "$ref": "#/$defs/Uuid", "description": "The active AccessGranted being revoked." }
+      },
+      "required": ["consumer_org_id", "grant_operation_id"],
+      "unevaluatedProperties": false
+    },
+    "DeletionAcknowledged": {
+      "type": "object",
+      "allOf": [{ "$ref": "#/$defs/LedgerEventBase" }],
+      "properties": {
+        "event_type": { "const": "DeletionAcknowledged" },
+        "revocation_operation_id": { "$ref": "#/$defs/Uuid", "description": "The AccessRevoked being acknowledged." }
+      },
+      "required": ["revocation_operation_id"],
+      "unevaluatedProperties": false
+    }
+  }
+}

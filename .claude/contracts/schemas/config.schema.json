@@ -1,0 +1,156 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://medmesh.dev/contracts/config.schema.json",
+  "title": "MedMesh node runtime configuration",
+  "description": "Fully explicit, no hidden defaults, immutable after startup, fail-fast validation (spec 03; ADR-0013). Resolution order CLI > env > TOML. Immutable config is held in memory only and is NEVER written to the DB (the mutable ledger cursor lives in the ledger_sync_state table instead).",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["node_identity", "networking", "transport_limits", "pacs", "ledger", "storage", "observability", "admin_api", "security", "workflow", "feature_flags"],
+  "properties": {
+    "node_identity": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["node_id", "organization_id", "node_private_key_source"],
+      "properties": {
+        "node_id": { "type": "string", "format": "uuid" },
+        "organization_id": { "type": "string", "format": "uuid" },
+        "node_private_key_source": {
+          "description": "Ed25519 node identity key (libp2p PeerId + envelope signing, ADR-0011). Materialized in memory before runtime; never logged.",
+          "oneOf": [
+            { "type": "object", "additionalProperties": false, "required": ["file_path"], "properties": { "file_path": { "type": "string", "minLength": 1 } } },
+            { "type": "object", "additionalProperties": false, "required": ["env_var"], "properties": { "env_var": { "type": "string", "minLength": 1 } } }
+          ]
+        },
+        "organization_key_source": {
+          "description": "Optional Ed25519 org authority key for signing ledger events; omit if this node signs under a delegated node key (ADR-0011).",
+          "oneOf": [
+            { "type": "object", "additionalProperties": false, "required": ["file_path"], "properties": { "file_path": { "type": "string", "minLength": 1 } } },
+            { "type": "object", "additionalProperties": false, "required": ["env_var"], "properties": { "env_var": { "type": "string", "minLength": 1 } } }
+          ]
+        }
+      }
+    },
+    "networking": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["listen_addresses", "connection_timeout_ms", "heartbeat_interval_ms"],
+      "properties": {
+        "listen_addresses": { "type": "array", "items": { "type": "string", "pattern": "^/(ip4|ip6|dns4|dns6)/" }, "minItems": 1, "description": "libp2p multiaddrs (syntactically validated)." },
+        "bootstrap_peers": { "type": "array", "items": { "type": "string", "pattern": "^/(ip4|ip6|dns4|dns6)/" }, "default": [], "description": "Optional; empty ⇒ degraded/local-only startup is allowed." },
+        "connection_timeout_ms": { "type": "integer", "minimum": 100, "maximum": 120000 },
+        "heartbeat_interval_ms": { "type": "integer", "minimum": 500, "maximum": 300000 }
+      }
+    },
+    "transport_limits": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["max_concurrent_transfers", "chunk_size_min_bytes", "chunk_size_max_bytes", "spool_directory_path"],
+      "properties": {
+        "max_concurrent_transfers": { "type": "integer", "minimum": 1, "maximum": 1024 },
+        "max_transfer_bandwidth_bytes_per_sec": { "type": ["integer", "null"], "minimum": 1, "description": "null ⇒ unlimited." },
+        "chunk_size_min_bytes": { "type": "integer", "minimum": 4096, "maximum": 67108864 },
+        "chunk_size_max_bytes": { "type": "integer", "minimum": 4096, "maximum": 67108864, "description": "Per-session chunk size is negotiated within [min,max] (ADR-0009); NOT federation-global. Must be >= chunk_size_min_bytes." },
+        "spool_directory_path": { "type": "string", "minLength": 1, "description": "Persistent, writable staging dir; validated accessible at startup." }
+      }
+    },
+    "pacs": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["backend_type", "base_url", "timeout_ms"],
+      "properties": {
+        "backend_type": { "type": "string", "enum": ["orthanc", "mock"] },
+        "base_url": { "type": "string", "format": "uri" },
+        "auth_token_source": {
+          "description": "Externalized PACS auth; never inline. Optional.",
+          "oneOf": [
+            { "type": "object", "additionalProperties": false, "required": ["env_var"], "properties": { "env_var": { "type": "string" } } },
+            { "type": "null" }
+          ]
+        },
+        "timeout_ms": { "type": "integer", "minimum": 100, "maximum": 120000 }
+      }
+    },
+    "ledger": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["rpc_url", "ws_url", "poll_interval_ms", "max_retries", "retry_backoff_ms"],
+      "properties": {
+        "rpc_url": { "type": "string", "format": "uri" },
+        "ws_url": { "type": "string", "pattern": "^wss?://" },
+        "poll_interval_ms": { "type": "integer", "minimum": 250, "maximum": 300000 },
+        "max_retries": { "type": "integer", "minimum": 0, "maximum": 1000 },
+        "retry_backoff_ms": { "type": "integer", "minimum": 10, "maximum": 300000 }
+      }
+    },
+    "storage": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["sqlite_path", "migration_directory", "enable_wal_mode"],
+      "properties": {
+        "sqlite_path": { "type": "string", "minLength": 1, "description": "Stable across restarts." },
+        "migration_directory": { "type": "string", "minLength": 1 },
+        "enable_wal_mode": { "type": "boolean", "description": "SHOULD be true in production." }
+      }
+    },
+    "observability": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["log_level", "log_format", "metrics_enabled"],
+      "properties": {
+        "log_level": { "type": "string", "enum": ["DEBUG", "INFO", "WARN", "ERROR"] },
+        "log_format": { "type": "string", "enum": ["json", "pretty"] },
+        "metrics_enabled": { "type": "boolean" },
+        "metrics_bind_addr": { "type": ["string", "null"], "description": "Required if metrics_enabled; separate from admin_api bind." }
+      }
+    },
+    "admin_api": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["bind_addr", "token_source"],
+      "properties": {
+        "bind_addr": { "type": "string", "description": "Loopback by default (ADR-0012); non-loopback requires security.tls_enabled=true.", "default": "127.0.0.1:8080" },
+        "token_source": {
+          "description": "Bearer operator token; from env/secret, never committed.",
+          "type": "object", "additionalProperties": false, "required": ["env_var"], "properties": { "env_var": { "type": "string", "minLength": 1 } }
+        }
+      }
+    },
+    "security": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["tls_enabled"],
+      "properties": {
+        "tls_enabled": { "type": "boolean", "description": "TLS for admin API + outbound RPC/WS only, NOT peer transport (libp2p Noise). ADR-0011." },
+        "certificate_path": { "type": ["string", "null"] },
+        "private_key_path": { "type": ["string", "null"], "description": "TLS key; distinct from node/org identity keys." },
+        "trusted_root_certs_path": { "type": ["string", "null"] }
+      },
+      "allOf": [
+        {
+          "if": { "properties": { "tls_enabled": { "const": true } } },
+          "then": { "required": ["certificate_path", "private_key_path"] }
+        }
+      ]
+    },
+    "workflow": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["retry_limit", "timeout_ms", "pending_operation_retry_interval_ms"],
+      "properties": {
+        "retry_limit": { "type": "integer", "minimum": 0, "maximum": 1000 },
+        "timeout_ms": { "type": "integer", "minimum": 1000, "maximum": 86400000 },
+        "pending_operation_retry_interval_ms": { "type": "integer", "minimum": 100, "maximum": 3600000 }
+      }
+    },
+    "feature_flags": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["enable_transfer_engine", "enable_ledger_sync", "enable_audit_streaming"],
+      "properties": {
+        "enable_transfer_engine": { "type": "boolean" },
+        "enable_ledger_sync": { "type": "boolean" },
+        "enable_audit_streaming": { "type": "boolean" }
+      }
+    }
+  }
+}

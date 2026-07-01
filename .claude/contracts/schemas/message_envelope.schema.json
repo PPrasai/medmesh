@@ -1,0 +1,46 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://medmesh.dev/contracts/message_envelope.schema.json",
+  "title": "MedMesh protocol message envelope",
+  "description": "Every protocol message shares this envelope (spec 05 §3). medmesh-protocol validates it with PURE functions; replay/idempotency STATE is supplied from medmesh-storage via ports (ADR-0004). Signature covers all fields except `signature` itself.",
+  "type": "object",
+  "required": [
+    "protocol_version",
+    "message_type",
+    "message_id",
+    "operation_id",
+    "sequence_number",
+    "sender_node_id",
+    "timestamp",
+    "payload",
+    "signature"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "protocol_version": {
+      "type": "string",
+      "pattern": "^\\d+\\.\\d+\\.\\d+$",
+      "description": "SemVer. Incompatible MAJOR versions reject the connection; unknown optional message types are ignored (spec 05 §11)."
+    },
+    "message_type": {
+      "type": "string",
+      "description": "A Command or an event notification name from events.schema.json.",
+      "enum": [
+        "Handshake", "Heartbeat", "Disconnect",
+        "RegisterStudy", "RequestTransfer", "GrantAccess",
+        "AcceptTransfer", "RejectTransfer", "RevokeAccess", "RequestDeletion",
+        "StudyRegistered", "TransferRequested", "AccessGranted",
+        "TransferCompleted", "AccessRevoked", "DeletionAcknowledged",
+        "TransferReceipt", "TransferSessionProposal", "TransferSessionAccept"
+      ],
+      "$comment": "Ledger command/event payloads are defined in events.schema.json; the transfer-session control payloads (TransferSessionProposal/TransferSessionAccept/TransferReceipt) are defined in transfer_session.schema.json."
+    },
+    "message_id": { "type": "string", "format": "uuid", "description": "Globally unique; a duplicate is rejected (replay protection)." },
+    "operation_id": { "type": "string", "format": "uuid", "description": "Idempotency key; a repeat returns the original result without re-executing." },
+    "sequence_number": { "type": "integer", "minimum": 0, "description": "Monotonically increasing per sender_node_id; a stale/equal value is rejected." },
+    "sender_node_id": { "type": "string", "format": "uuid" },
+    "timestamp": { "type": "string", "format": "date-time" },
+    "payload": { "type": "object", "description": "Message-type-specific body; validated against the matching schema in events.schema.json where applicable. MUST NOT contain PHI." },
+    "signature": { "type": "string", "pattern": "^[0-9a-f]{128}$", "description": "Ed25519 over the canonical encoding of all other fields, by the sender node identity key (ADR-0011)." }
+  }
+}

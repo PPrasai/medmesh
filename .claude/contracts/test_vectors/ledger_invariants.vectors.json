@@ -1,0 +1,119 @@
+{
+  "description": "Ledger validation invariants as event SEQUENCES that must be accepted or rejected. Resolves review blocker B2 (decisions.md ADR-0002): both request-first and grant-first orderings are valid; the gating rule is that TransferCompleted references an ACTIVE AccessGranted. A conforming validator (medmesh-ledger) and the derivation fold (medmesh-application) must agree with every case. See spec 05 §9.",
+  "schema": "contracts/schemas/events.schema.json",
+  "proven_by": "medmesh-ledger::validation + medmesh-application::derivation",
+  "ids": {
+    "study": "S1",
+    "custodian": "ORG_C",
+    "consumer": "ORG_U",
+    "note": "operation_ids abbreviated (op-req, op-grant, ...) for readability; real ones are UUIDs."
+  },
+  "cases": [
+    {
+      "name": "request-first happy path is accepted",
+      "sequence": [
+        { "event_type": "StudyRegistered",   "operation_id": "op-reg",   "federation_study_id": "S1", "writer": "Custodian" },
+        { "event_type": "TransferRequested",  "operation_id": "op-req",   "federation_study_id": "S1", "writer": "Consumer",  "consumer_org_id": "ORG_U" },
+        { "event_type": "AccessGranted",       "operation_id": "op-grant", "federation_study_id": "S1", "writer": "Custodian", "consumer_org_id": "ORG_U", "in_response_to": "op-req" },
+        { "event_type": "TransferCompleted",   "operation_id": "op-done",  "federation_study_id": "S1", "writer": "Custodian", "consumer_org_id": "ORG_U", "grant_operation_id": "op-grant", "dual_signed": true }
+      ],
+      "expect": { "valid": true, "derived": { "study_exists": true, "consumer_access": "ACTIVE" } }
+    },
+    {
+      "name": "grant-first happy path is accepted (no TransferRequested present)",
+      "sequence": [
+        { "event_type": "StudyRegistered", "operation_id": "op-reg",   "federation_study_id": "S1", "writer": "Custodian" },
+        { "event_type": "AccessGranted",   "operation_id": "op-grant", "federation_study_id": "S1", "writer": "Custodian", "consumer_org_id": "ORG_U", "in_response_to": null },
+        { "event_type": "TransferCompleted","operation_id": "op-done",  "federation_study_id": "S1", "writer": "Custodian", "consumer_org_id": "ORG_U", "grant_operation_id": "op-grant", "dual_signed": true }
+      ],
+      "expect": { "valid": true, "derived": { "study_exists": true, "consumer_access": "ACTIVE" } }
+    },
+    {
+      "name": "full lifecycle through deletion acknowledgement is accepted",
+      "sequence": [
+        { "event_type": "StudyRegistered",     "operation_id": "op-reg",    "federation_study_id": "S1", "writer": "Custodian" },
+        { "event_type": "AccessGranted",        "operation_id": "op-grant",  "federation_study_id": "S1", "writer": "Custodian", "consumer_org_id": "ORG_U", "in_response_to": null },
+        { "event_type": "TransferCompleted",    "operation_id": "op-done",   "federation_study_id": "S1", "writer": "Custodian", "consumer_org_id": "ORG_U", "grant_operation_id": "op-grant", "dual_signed": true },
+        { "event_type": "AccessRevoked",        "operation_id": "op-revoke", "federation_study_id": "S1", "writer": "Custodian", "consumer_org_id": "ORG_U", "grant_operation_id": "op-grant" },
+        { "event_type": "DeletionAcknowledged", "operation_id": "op-ack",    "federation_study_id": "S1", "writer": "Consumer",  "revocation_operation_id": "op-revoke" }
+      ],
+      "expect": { "valid": true, "derived": { "study_exists": true, "consumer_access": "REVOKED", "deletion_acknowledged": true } }
+    },
+    {
+      "name": "rejects any event before StudyRegistered",
+      "sequence": [
+        { "event_type": "AccessGranted", "operation_id": "op-grant", "federation_study_id": "S1", "writer": "Custodian", "consumer_org_id": "ORG_U", "in_response_to": null }
+      ],
+      "expect": { "valid": false, "reject_at": "op-grant", "reason": "study_not_registered" }
+    },
+    {
+      "name": "rejects AccessGranted citing a non-existent TransferRequested",
+      "sequence": [
+        { "event_type": "StudyRegistered", "operation_id": "op-reg",   "federation_study_id": "S1", "writer": "Custodian" },
+        { "event_type": "AccessGranted",   "operation_id": "op-grant", "federation_study_id": "S1", "writer": "Custodian", "consumer_org_id": "ORG_U", "in_response_to": "op-missing" }
+      ],
+      "expect": { "valid": false, "reject_at": "op-grant", "reason": "referenced_request_absent" }
+    },
+    {
+      "name": "rejects TransferCompleted with no active grant (gating invariant)",
+      "sequence": [
+        { "event_type": "StudyRegistered",  "operation_id": "op-reg",  "federation_study_id": "S1", "writer": "Custodian" },
+        { "event_type": "TransferCompleted","operation_id": "op-done", "federation_study_id": "S1", "writer": "Custodian", "consumer_org_id": "ORG_U", "grant_operation_id": "op-grant", "dual_signed": true }
+      ],
+      "expect": { "valid": false, "reject_at": "op-done", "reason": "no_active_grant" }
+    },
+    {
+      "name": "rejects TransferCompleted whose grant was already revoked",
+      "sequence": [
+        { "event_type": "StudyRegistered",   "operation_id": "op-reg",    "federation_study_id": "S1", "writer": "Custodian" },
+        { "event_type": "AccessGranted",      "operation_id": "op-grant",  "federation_study_id": "S1", "writer": "Custodian", "consumer_org_id": "ORG_U", "in_response_to": null },
+        { "event_type": "AccessRevoked",      "operation_id": "op-revoke", "federation_study_id": "S1", "writer": "Custodian", "consumer_org_id": "ORG_U", "grant_operation_id": "op-grant" },
+        { "event_type": "TransferCompleted",  "operation_id": "op-done",   "federation_study_id": "S1", "writer": "Custodian", "consumer_org_id": "ORG_U", "grant_operation_id": "op-grant", "dual_signed": true }
+      ],
+      "expect": { "valid": false, "reject_at": "op-done", "reason": "grant_not_active" }
+    },
+    {
+      "name": "rejects TransferCompleted that is not dual-signed",
+      "sequence": [
+        { "event_type": "StudyRegistered",  "operation_id": "op-reg",   "federation_study_id": "S1", "writer": "Custodian" },
+        { "event_type": "AccessGranted",     "operation_id": "op-grant", "federation_study_id": "S1", "writer": "Custodian", "consumer_org_id": "ORG_U", "in_response_to": null },
+        { "event_type": "TransferCompleted", "operation_id": "op-done",  "federation_study_id": "S1", "writer": "Custodian", "consumer_org_id": "ORG_U", "grant_operation_id": "op-grant", "dual_signed": false }
+      ],
+      "expect": { "valid": false, "reject_at": "op-done", "reason": "missing_dual_signature" }
+    },
+    {
+      "name": "rejects DeletionAcknowledged with no prior AccessRevoked",
+      "sequence": [
+        { "event_type": "StudyRegistered",     "operation_id": "op-reg",   "federation_study_id": "S1", "writer": "Custodian" },
+        { "event_type": "AccessGranted",        "operation_id": "op-grant", "federation_study_id": "S1", "writer": "Custodian", "consumer_org_id": "ORG_U", "in_response_to": null },
+        { "event_type": "DeletionAcknowledged", "operation_id": "op-ack",   "federation_study_id": "S1", "writer": "Consumer",  "revocation_operation_id": "op-missing" }
+      ],
+      "expect": { "valid": false, "reject_at": "op-ack", "reason": "revocation_absent" }
+    },
+    {
+      "name": "rejects duplicate operation_id (idempotency at the ledger)",
+      "sequence": [
+        { "event_type": "StudyRegistered", "operation_id": "op-reg", "federation_study_id": "S1", "writer": "Custodian" },
+        { "event_type": "StudyRegistered", "operation_id": "op-reg", "federation_study_id": "S1", "writer": "Custodian" }
+      ],
+      "expect": { "valid": false, "reject_at": "op-reg#2", "reason": "duplicate_operation_id" }
+    },
+    {
+      "name": "rejects event whose writer role is wrong (TransferRequested must be written by Consumer)",
+      "sequence": [
+        { "event_type": "StudyRegistered",  "operation_id": "op-reg", "federation_study_id": "S1", "writer": "Custodian" },
+        { "event_type": "TransferRequested", "operation_id": "op-req", "federation_study_id": "S1", "writer": "Custodian", "consumer_org_id": "ORG_U" }
+      ],
+      "expect": { "valid": false, "reject_at": "op-req", "reason": "wrong_writer_role" }
+    },
+    {
+      "name": "idempotent re-grant does not double the derived access (state-transition)",
+      "sequence": [
+        { "event_type": "StudyRegistered", "operation_id": "op-reg",   "federation_study_id": "S1", "writer": "Custodian" },
+        { "event_type": "AccessGranted",   "operation_id": "op-grant", "federation_study_id": "S1", "writer": "Custodian", "consumer_org_id": "ORG_U", "in_response_to": null }
+      ],
+      "replay": "op-grant",
+      "expect": { "valid": true, "derived": { "active_grant_count": 1 }, "note": "replaying op-grant is rejected as duplicate; count stays 1, not 2" }
+    }
+  ]
+}

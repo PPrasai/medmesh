@@ -1,0 +1,55 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://medmesh.dev/contracts/transfer_session.schema.json",
+  "title": "MedMesh transfer-session control messages",
+  "description": "Payload shapes for the transfer-session sub-protocol referenced by message_envelope.schema.json (TransferSessionProposal / TransferSessionAccept / TransferReceipt). These negotiate a session over /medmesh/protocol/1.0.0 before bytes stream over /medmesh/transfer/1.0.0. Crucially, the Custodian delivers the EXPECTED integrity hash in the proposal so the Consumer can verify after transfer (closes the review gap: without this the Consumer had no expected hash to compare). Chunk size is negotiated here, not federation-global (ADR-0009). Proven by medmesh-transfer + medmesh-protocol.",
+  "$defs": {
+    "Uuid": { "type": "string", "format": "uuid" },
+    "Sha256Hex": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+    "SignatureHex": { "type": "string", "pattern": "^[0-9a-f]{128}$" },
+
+    "TransferSessionProposal": {
+      "type": "object",
+      "description": "Sender (Custodian) → receiver (Consumer): opens a session for a study the Consumer has an active grant for. Carries the expected integrity hash and total size so the Consumer can pre-allocate spool space and verify on completion.",
+      "additionalProperties": false,
+      "required": ["federation_study_id", "grant_operation_id", "expected_integrity_hash", "total_bytes", "proposed_chunk_size_bytes", "transfer_protocol"],
+      "properties": {
+        "federation_study_id": { "$ref": "#/$defs/Uuid" },
+        "grant_operation_id": { "$ref": "#/$defs/Uuid", "description": "The active AccessGranted authorizing this transfer (gating invariant, ADR-0002)." },
+        "expected_integrity_hash": { "$ref": "#/$defs/Sha256Hex", "description": "SHA-256 the Consumer MUST reproduce over the canonical payload (ADR-0008). Delivered here, before the bytes." },
+        "total_bytes": { "type": "integer", "minimum": 0, "description": "Size of the canonical payload; lets the Consumer bound spool usage." },
+        "proposed_chunk_size_bytes": { "type": "integer", "minimum": 4096, "maximum": 67108864, "description": "Sender's proposal; receiver accepts within its own [min,max] or fails the session (ADR-0009)." },
+        "transfer_protocol": { "type": "string", "const": "/medmesh/transfer/1.0.0" },
+        "resume_from_byte": { "type": "integer", "minimum": 0, "default": 0, "description": "For resumed sessions; 0 for a fresh transfer." }
+      }
+    },
+
+    "TransferSessionAccept": {
+      "type": "object",
+      "description": "Receiver (Consumer) → sender: accepts the session with a chunk size within BOTH nodes' bounds, or rejects.",
+      "additionalProperties": false,
+      "required": ["federation_study_id", "grant_operation_id", "accepted", "negotiated_chunk_size_bytes"],
+      "properties": {
+        "federation_study_id": { "$ref": "#/$defs/Uuid" },
+        "grant_operation_id": { "$ref": "#/$defs/Uuid" },
+        "accepted": { "type": "boolean" },
+        "negotiated_chunk_size_bytes": { "type": "integer", "minimum": 4096, "maximum": 67108864, "description": "min(proposed, receiver.max) clamped to receiver.min; must satisfy both nodes." },
+        "reject_reason": { "type": ["string", "null"], "description": "Set when accepted=false, e.g. 'chunk_size_out_of_bounds', 'no_active_grant', 'insufficient_spool'." }
+      }
+    },
+
+    "TransferReceipt": {
+      "type": "object",
+      "description": "Receiver (Consumer) → sender, AFTER verifying the recomputed hash matches and importing to Orthanc. The Custodian verifies this receipt, then commits the dual-signed TransferCompleted ledger event (spec 05 §6). On hash mismatch the Consumer sends NO receipt and the session fails (UC-6).",
+      "additionalProperties": false,
+      "required": ["federation_study_id", "grant_operation_id", "verified_integrity_hash", "consumer_org_id", "consumer_receipt_signature"],
+      "properties": {
+        "federation_study_id": { "$ref": "#/$defs/Uuid" },
+        "grant_operation_id": { "$ref": "#/$defs/Uuid" },
+        "verified_integrity_hash": { "$ref": "#/$defs/Sha256Hex", "description": "The hash the Consumer computed and confirmed equal to the proposal's expected_integrity_hash." },
+        "consumer_org_id": { "$ref": "#/$defs/Uuid" },
+        "consumer_receipt_signature": { "$ref": "#/$defs/SignatureHex", "description": "Consumer org (or delegated node) signature over the receipt; becomes the consumer half of the dual signature on TransferCompleted." }
+      }
+    }
+  }
+}

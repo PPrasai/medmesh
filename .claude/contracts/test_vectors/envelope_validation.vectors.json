@@ -1,0 +1,63 @@
+{
+  "description": "Message envelope validation: signature, replay (duplicate message_id, stale sequence), version negotiation, and idempotency. medmesh-protocol runs these as PURE checks against supplied prior state; medmesh-application feeds it state from storage (ADR-0004). Covers UC-5 and UC-7. See spec 05 §2–§4.",
+  "schema": "contracts/schemas/message_envelope.schema.json",
+  "proven_by": "medmesh-protocol",
+  "cases": [
+    {
+      "name": "valid message with good signature, fresh id, next sequence is accepted",
+      "prior_state": { "last_sequence": 41, "seen_message_ids": [], "seen_operation_ids": [] },
+      "message": { "protocol_version": "1.0.0", "message_type": "RegisterStudy", "sequence_number": 42, "signature_valid": true },
+      "expect": { "accept": true }
+    },
+    {
+      "name": "rejects invalid signature",
+      "prior_state": { "last_sequence": 41, "seen_message_ids": [], "seen_operation_ids": [] },
+      "message": { "protocol_version": "1.0.0", "message_type": "RegisterStudy", "sequence_number": 42, "signature_valid": false },
+      "expect": { "accept": false, "reason": "invalid_signature" }
+    },
+    {
+      "name": "rejects duplicate message_id (replay)",
+      "prior_state": { "last_sequence": 41, "seen_message_ids": ["m-dup"], "seen_operation_ids": [] },
+      "message": { "protocol_version": "1.0.0", "message_type": "Heartbeat", "message_id": "m-dup", "sequence_number": 42, "signature_valid": true },
+      "expect": { "accept": false, "reason": "duplicate_message_id" }
+    },
+    {
+      "name": "rejects stale sequence number (<= last seen)",
+      "prior_state": { "last_sequence": 50, "seen_message_ids": [], "seen_operation_ids": [] },
+      "message": { "protocol_version": "1.0.0", "message_type": "Heartbeat", "sequence_number": 50, "signature_valid": true },
+      "expect": { "accept": false, "reason": "stale_sequence" }
+    },
+    {
+      "name": "rejects incompatible MAJOR protocol version",
+      "prior_state": { "last_sequence": 41, "seen_message_ids": [], "seen_operation_ids": [] },
+      "message": { "protocol_version": "2.0.0", "message_type": "Handshake", "sequence_number": 42, "signature_valid": true },
+      "local_version": "1.0.0",
+      "expect": { "accept": false, "reason": "incompatible_major_version" }
+    },
+    {
+      "name": "accepts compatible MINOR version bump",
+      "prior_state": { "last_sequence": 41, "seen_message_ids": [], "seen_operation_ids": [] },
+      "message": { "protocol_version": "1.3.0", "message_type": "Handshake", "sequence_number": 42, "signature_valid": true },
+      "local_version": "1.0.0",
+      "expect": { "accept": true }
+    },
+    {
+      "name": "ignores unknown OPTIONAL message type (does not crash, does not reject connection)",
+      "prior_state": { "last_sequence": 41, "seen_message_ids": [], "seen_operation_ids": [] },
+      "message": { "protocol_version": "1.1.0", "message_type": "FutureOptionalPing", "sequence_number": 42, "signature_valid": true },
+      "expect": { "accept": true, "action": "ignore" }
+    },
+    {
+      "name": "repeated operation_id returns original result, no new side effect (idempotency)",
+      "prior_state": { "last_sequence": 41, "seen_message_ids": [], "seen_operation_ids": ["op-seen"], "cached_result": { "op-seen": "GRANTED" } },
+      "message": { "protocol_version": "1.0.0", "message_type": "GrantAccess", "operation_id": "op-seen", "sequence_number": 42, "signature_valid": true },
+      "expect": { "accept": true, "action": "return_cached", "result": "GRANTED", "side_effect": false }
+    },
+    {
+      "name": "handshake from untrusted/suspended org is rejected (membership is ledger-derived)",
+      "prior_state": { "last_sequence": 0, "seen_message_ids": [], "seen_operation_ids": [] },
+      "message": { "protocol_version": "1.0.0", "message_type": "Handshake", "sequence_number": 1, "signature_valid": true, "org_membership": "SUSPENDED" },
+      "expect": { "accept": false, "reason": "org_not_active_member" }
+    }
+  ]
+}

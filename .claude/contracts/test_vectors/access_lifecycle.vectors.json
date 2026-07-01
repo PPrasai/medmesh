@@ -1,0 +1,22 @@
+{
+  "description": "Access lifecycle state-machine transitions (spec 05 §7). Custodian and Consumer each maintain their own view. Valid transitions are accepted; anything else is rejected. Proves UC-4 derived-state transitions with exact before/after states.",
+  "proven_by": "medmesh-core::state_machine + medmesh-application",
+  "custodian_states": ["NOT_SHARED", "GRANTED", "ACTIVE", "REVOKED", "DELETED"],
+  "consumer_states": ["NO_ACCESS", "PENDING_TRANSFER", "AVAILABLE", "DELETE_PENDING", "DELETED"],
+  "custodian_cases": [
+    { "name": "grant moves NOT_SHARED -> GRANTED", "from": "NOT_SHARED", "on": "GrantAccess", "expect": { "to": "GRANTED" } },
+    { "name": "transfer completion moves GRANTED -> ACTIVE", "from": "GRANTED", "on": "TransferCompleted", "expect": { "to": "ACTIVE" } },
+    { "name": "revoke moves ACTIVE -> REVOKED", "from": "ACTIVE", "on": "RevokeAccess", "expect": { "to": "REVOKED" } },
+    { "name": "deletion ack moves REVOKED -> DELETED", "from": "REVOKED", "on": "DeletionAcknowledged", "expect": { "to": "DELETED" } },
+    { "name": "rejects revoke before any grant", "from": "NOT_SHARED", "on": "RevokeAccess", "expect": { "rejected": true, "reason": "no_active_grant" } },
+    { "name": "rejects transfer completion before grant", "from": "NOT_SHARED", "on": "TransferCompleted", "expect": { "rejected": true, "reason": "no_active_grant" } },
+    { "name": "rejects double deletion (DELETED is terminal)", "from": "DELETED", "on": "DeletionAcknowledged", "expect": { "rejected": true, "reason": "terminal_state" } }
+  ],
+  "consumer_cases": [
+    { "name": "request/grant moves NO_ACCESS -> PENDING_TRANSFER", "from": "NO_ACCESS", "on": "AccessGranted", "expect": { "to": "PENDING_TRANSFER" } },
+    { "name": "successful import moves PENDING_TRANSFER -> AVAILABLE", "from": "PENDING_TRANSFER", "on": "TransferVerifiedAndImported", "expect": { "to": "AVAILABLE" } },
+    { "name": "integrity failure keeps state NO change to AVAILABLE", "from": "PENDING_TRANSFER", "on": "IntegrityFailed", "expect": { "to": "PENDING_TRANSFER", "note": "no study imported; may retry or fail" } },
+    { "name": "revocation moves AVAILABLE -> DELETE_PENDING", "from": "AVAILABLE", "on": "AccessRevoked", "expect": { "to": "DELETE_PENDING" } },
+    { "name": "managed-copy removal moves DELETE_PENDING -> DELETED", "from": "DELETE_PENDING", "on": "ManagedStudyRemoved", "expect": { "to": "DELETED" } }
+  ]
+}
