@@ -11,3 +11,9 @@ workspace = true
 medmesh-core.workspace = true
 medmesh-ports.workspace = true
 async-trait.workspace = true
+sqlx.workspace = true
+thiserror.workspace = true
+chrono.workspace = true
+
+[dev-dependencies]
+tokio.workspace = true
