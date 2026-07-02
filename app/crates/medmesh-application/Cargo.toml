@@ -1,0 +1,14 @@
+[package]
+name = "medmesh-application"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+medmesh-core.workspace = true
+medmesh-ports.workspace = true
+medmesh-protocol.workspace = true
+async-trait.workspace = true

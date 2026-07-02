@@ -1,0 +1,53 @@
+[workspace]
+resolver = "2"
+members = [
+  "crates/medmesh-core",
+  "crates/medmesh-ports",
+  "crates/medmesh-protocol",
+  "crates/medmesh-application",
+  "crates/medmesh-transport",
+  "crates/medmesh-transfer",
+  "crates/medmesh-pacs",
+  "crates/medmesh-ledger",
+  "crates/medmesh-storage",
+  "crates/medmesh-config",
+  "crates/medmesh-api",
+  "crates/medmesh-node",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.96.1"
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+# One source of truth for dependency versions (CLAUDE.md §5: "same value in more than one
+# place will drift"). Crates opt in via `dep.workspace = true`.
+[workspace.dependencies]
+medmesh-core = { path = "crates/medmesh-core" }
+medmesh-ports = { path = "crates/medmesh-ports" }
+medmesh-protocol = { path = "crates/medmesh-protocol" }
+medmesh-application = { path = "crates/medmesh-application" }
+medmesh-transport = { path = "crates/medmesh-transport" }
+medmesh-transfer = { path = "crates/medmesh-transfer" }
+medmesh-pacs = { path = "crates/medmesh-pacs" }
+medmesh-ledger = { path = "crates/medmesh-ledger" }
+medmesh-storage = { path = "crates/medmesh-storage" }
+medmesh-config = { path = "crates/medmesh-config" }
+medmesh-api = { path = "crates/medmesh-api" }
+
+tokio = { version = "1", features = ["full"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+uuid = { version = "1", features = ["v4", "serde"] }
+thiserror = "2"
+anyhow = "1"
+async-trait = "0.1"
+parity-scale-codec = { version = "3", features = ["derive"] }
+sqlx = { version = "0.8", features = ["sqlite", "runtime-tokio", "uuid", "chrono"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["json", "env-filter"] }
+axum = "0.7"
+chrono = { version = "0.4", features = ["serde"] }

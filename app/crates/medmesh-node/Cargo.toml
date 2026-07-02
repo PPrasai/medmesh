@@ -1,0 +1,21 @@
+[package]
+name = "medmesh-node"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+medmesh-core.workspace = true
+medmesh-ports.workspace = true
+medmesh-protocol.workspace = true
+medmesh-application.workspace = true
+medmesh-transport.workspace = true
+medmesh-transfer.workspace = true
+medmesh-pacs.workspace = true
+medmesh-ledger.workspace = true
+medmesh-storage.workspace = true
+medmesh-config.workspace = true
+medmesh-api.workspace = true

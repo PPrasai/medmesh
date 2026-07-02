@@ -1,0 +1,13 @@
+[package]
+name = "medmesh-transport"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+medmesh-core.workspace = true
+medmesh-ports.workspace = true
+async-trait.workspace = true
