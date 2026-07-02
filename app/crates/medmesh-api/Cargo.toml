@@ -10,3 +10,5 @@ workspace = true
 [dependencies]
 medmesh-core.workspace = true
 medmesh-application.workspace = true
+axum.workspace = true
+serde.workspace = true
