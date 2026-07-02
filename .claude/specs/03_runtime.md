@@ -33,4 +33,43 @@ single local Substrate dev node, so the ★ end-to-end flows in `01_use_cases.md
     not the single dev chain; peers are real remote nodes.
   - Restart policies `unless-stopped`; WAL mode on; log format `json`.
 - **Local⇄prod parity rule:** every service in one compose file exists in the other; a change
-  to
+  to one is mirrored. Differences are limited to ports, secrets, TLS/proxy, and dev-chain vs
+  real validator.
+
+## Configuration (environment)
+
+All config comes from environment variables (or a mounted `config.toml`); resolution order is
+CLI > env > TOML (ADR-0013). Nothing secret is committed. Full field list + validation is in
+`contracts/schemas/config.schema.json`. Key variables:
+
+| Variable | Required | Example / dummy | Purpose |
+|----------|----------|-----------------|---------|
+| `MEDMESH_NODE_ID` | yes | `00000000-0000-0000-0000-000000000001` | node UUID |
+| `MEDMESH_ORGANIZATION_ID` | yes | `00000000-0000-0000-0000-0000000000a1` | owning org UUID |
+| `MEDMESH_NODE_PRIVATE_KEY` | yes | `env:ED25519_HEX` or file path | node identity key (ADR-0011) |
+| `MEDMESH_ADMIN_API_TOKEN` | yes | `dev-only-change-me` | bearer token for admin API (ADR-0012) |
+| `MEDMESH_ADMIN_BIND_ADDR` | yes | `127.0.0.1:8080` | admin API bind (loopback by default) |
+| `MEDMESH_LISTEN_ADDRS` | yes | `/ip4/0.0.0.0/tcp/4001` | libp2p listen multiaddrs |
+| `MEDMESH_BOOTSTRAP_PEERS` | no | `/ip4/10.0.0.2/tcp/4002/p2p/…` | optional; local-only if empty |
+| `MEDMESH_PACS_BASE_URL` | yes | `http://orthanc-a:8042` | Orthanc REST base |
+| `MEDMESH_PACS_AUTH_TOKEN` | no | `dev-token` | Orthanc auth (externalized) |
+| `MEDMESH_LEDGER_RPC_URL` | yes | `http://substrate-dev:9933` | ledger RPC |
+| `MEDMESH_LEDGER_WS_URL` | yes | `ws://substrate-dev:9944` | ledger subscriptions |
+| `MEDMESH_SQLITE_PATH` | yes | `/data/medmesh.sqlite` | local store |
+| `MEDMESH_SPOOL_DIR` | yes | `/data/spool` | transfer staging (persistent, writable) |
+| `MEDMESH_LOG_LEVEL` | yes | `INFO` | DEBUG\|INFO\|WARN\|ERROR |
+| `MEDMESH_TLS_CERT_PATH` | prod only | `/certs/admin.crt` | admin API / RPC TLS (not peer transport) |
+
+Every variable above appears in `app/.env.example` with a safe dummy value.
+
+## Runtime acceptance (wire into the verify gate)
+
+- The images **build** AND the containers **boot** (build success ≠ running app).
+- A smoke check hits `GET /health` on each node's admin API on the running stack and gets
+  `200` with body reporting `READY` (or `LOCAL_ONLY` when federation deps are intentionally
+  down). e.g. `curl -fsS localhost:8080/health`.
+- The single documented start command works from a clean checkout and the two nodes discover
+  each other (a smoke assertion that `node-a` lists `node-b` as a connected peer).
+
+> Containerization is a Milestone-8 deliverable but the compose topology and env contract are
+> fixed here up front so adapters are built against the real runtime shape, not retrofitted.

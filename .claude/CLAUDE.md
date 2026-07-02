@@ -179,12 +179,29 @@ These are the binding facts for MedMesh. They mirror `.claude/specs/00_overview.
   fold it into `.claude/specs/` + `.claude/contracts/`, then plan it as its own task.
 - **A contract seems wrong:** propose a contract change explicitly and wait for sign-off;
   changing the contract is a decision, not an implementation detail.
+- **An external API or service is involved** (Orthanc REST, the Substrate RPC/WS, a peer):
+  *before* writing any contract, schema, or adapter code, run a throwaway probe in
+  `.claude/spikes/` to capture the **real** response shape — field names, types, status codes,
+  error formats, endpoint-variant differences. Save a real sample as a test vector in
+  `.claude/contracts/test_vectors/`. Don't guess from docs: documentation lies and API
+  surfaces churn (this is exactly why the ledger is spike-first — `decisions.md` ADR-0017).
+- **The same value appears in more than one place** (a config default, a compose default,
+  `app/.env.example`, a chunk-size bound, an image tag, a crate/toolchain version): it will
+  drift. One location is authoritative; every other reference reads from it or overrides it
+  explicitly.
+- **Errors from an external call are invisible in production:** log at every external-call
+  error site (`tracing::error!` with context), never swallow. A silent Orthanc/ledger/peer
+  failure is indistinguishable from a broken wire. Log suppression is for noise, not for
+  errors from outbound calls.
 - **Verify is slow:** run the narrowest relevant check while iterating (e.g. one test
   file), but the full gate must pass before "done."
 - **Tempted to write a long explanation of why the code is correct:** write a test instead.
 - **A real decision gets made** (architecture, library, a deliberate trade-off, a "we are
   NOT doing X" boundary): record a terse entry in `.claude/specs/decisions.md` so future
   sessions don't re-litigate it.
+- **A task passes the gate:** commit immediately. The commit message names the acceptance
+  check that passed. A passing task without a commit hasn't shipped, and bisecting future
+  regressions requires a clean history.
 
 ## 5a. Two lanes: build vs spike
 
@@ -216,6 +233,63 @@ must hold — the verify gate enforces the mechanical ones, you confirm the rest
 3. **Derived values are tested** — counters, totals, statuses asserted by state-transition
    tests, never by inspection (§1a).
 4. **It runs the documented way** — the exact command in the README brings the app up from
-   a clean checkout (e.g. `docker compose up --build`), local *and* prod paths exist where
-   relevant (§5c).
-5. **Docs refle
+   a clean checkout (e.g. `docker compose up --build`). For containerised apps, **both**
+   `docker-compose.yml` (local) and `docker-compose.prod.yml` (deployed) have been
+   smoke-tested and produce a healthy stack (§5c). A missing prod config is a failing item.
+5. **Docs reflect reality** — the README describes *this* project: real name, what it does,
+   real setup/run steps, real env vars. No template text, no `«…»` placeholders anywhere in
+   shipped files. **Updating the README is a task in the plan, not an optional extra.**
+6. **`.env.example` is current** — every required variable is listed with a safe dummy
+   value; nothing real is committed.
+
+If any item fails, the feature is not done — say so and finish it, don't report green.
+
+## 5c. Runtime & deployment are first-class (design them up front)
+
+How the app *runs* is part of the deliverable, not a last-minute wrapper. Decide it during
+planning and capture it in `.claude/specs/03_runtime.md`, so containerization isn't bolted
+on at the end (the usual cause of a missing prod config or an app that only the author can
+start):
+
+- **Two compose files, both tested, neither optional.** Every containerised app ships with
+  exactly two compose configs, and both must be smoke-tested before "done":
+
+  | | `docker-compose.yml` (local dev) | `docker-compose.prod.yml` (deployed) |
+  |---|---|---|
+  | Secrets | `.env` file on disk, dev dummy values | env vars injected at runtime, no `.env` file |
+  | Ports | all services exposed on localhost | only the public-facing port(s); DB/peer/ledger internal only |
+  | Volumes | bind-mount source for hot reload (where applicable) | named volumes only; no bind-mounts |
+  | Restart | `no` or omitted | `unless-stopped` on every service |
+  | Images | built locally (`build: .`) | built locally or pulled from a registry |
+  | Healthchecks | optional (fast iteration) | required on every service; `depends_on: condition: service_healthy` |
+
+  **Parity rule:** every service in one file exists in the other; a service added to local is
+  added to prod in the same task — not "later". Differences are limited to the rows above. If
+  you cannot run `docker compose -f app/docker-compose.prod.yml up -d` and get a healthy stack,
+  the feature is not done. (For MedMesh the local stack is the two-node federation in
+  `03_runtime.md`.)
+- **Config via environment, documented in `.env.example`.** No secrets in code or compose
+  files; every var has an entry in `app/.env.example`.
+- **One-command up.** A fresh clone must start with a single documented command. If you
+  can't state that command, runtime isn't done.
+- **Prove the container actually boots**, not just that the image builds — a smoke check
+  against the running stack belongs in the gate where feasible.
+- **Docker T0 is the first task, not the last.** Run `docker compose build --no-cache &&
+  docker compose up -d && <health-check>` before writing application code, and again after
+  every structural change (new workspace crate, new base image, new config file). Structural
+  Docker failures — a missing `.dockerignore`, a stale dependency cache, a workspace member
+  that won't build in the container — surface only in the container and cost the most time
+  when found after everything else is "done".
+- **`.dockerignore` is mandatory from day one.** Exclude `**/target`, `**/.data`, `**/spool`,
+  and `**/.env*` (keep `.env.example`) before the first `docker build`, so the host's `target/`
+  (with platform-specific build artifacts) never pollutes the build context.
+- **Pin every external identifier.** Base image tags (`rust:1.83-slim`, not `rust:slim`), the
+  toolchain (`rust-toolchain.toml`), workspace dependency versions, and the
+  Substrate/Polkadot-SDK + libp2p versions (spike-pinned, ADR-0017) must be exact. `latest`
+  and floating versions silently change and break builds weeks later.
+
+## 6. What this repo deliberately does NOT do
+
+No auto-merge, no autonomous PR approval, no evidence-signing / veto-key / risk-tier
+machinery. The human holds merge authority. We borrowed only the ideas that make
+human-in-the-loop AI engineering cheaper and more reliable.
