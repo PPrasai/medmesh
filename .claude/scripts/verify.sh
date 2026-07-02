@@ -24,6 +24,8 @@ if [ "$HAVE_CARGO_WS" = "1" ]; then
   ( cd "$APP" && cargo fmt --all -- --check )
   echo "==> clippy (warnings are errors)"
   ( cd "$APP" && cargo clippy --workspace --all-targets --all-features -- -D warnings )
+  echo "==> dependency graph (04_architecture.md §3 forbidden edges)"
+  "$ROOT/.claude/scripts/check_dependency_graph.sh"
   echo "==> unit tests (lib + contract vectors)"
   ( cd "$APP" && cargo test --workspace --lib )
 else

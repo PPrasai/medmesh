@@ -19,3 +19,6 @@ medmesh-ledger.workspace = true
 medmesh-storage.workspace = true
 medmesh-config.workspace = true
 medmesh-api.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true
