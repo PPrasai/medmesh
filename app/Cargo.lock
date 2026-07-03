@@ -2036,7 +2036,11 @@ dependencies = [
 name = "medmesh-protocol"
 version = "0.1.0"
 dependencies = [
+ "ed25519-dalek",
  "medmesh-core",
+ "parity-scale-codec",
+ "serde_json",
+ "thiserror 2.0.18",
 ]
 
 [[package]]
@@ -2066,10 +2070,13 @@ name = "medmesh-transport"
 version = "0.1.0"
 dependencies = [
  "async-trait",
+ "chrono",
  "futures",
  "libp2p",
  "medmesh-core",
  "medmesh-ports",
+ "medmesh-protocol",
+ "parity-scale-codec",
  "thiserror 2.0.18",
  "tokio",
  "tracing",

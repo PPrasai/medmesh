@@ -9,3 +9,9 @@ workspace = true
 
 [dependencies]
 medmesh-core.workspace = true
+parity-scale-codec.workspace = true
+ed25519-dalek.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true

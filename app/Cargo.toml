@@ -55,5 +55,6 @@ toml = "0.8"
 serde_path_to_error = "0.1"
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
 futures = "0.3"
+ed25519-dalek = "2"
 # Pinned exact (04_architecture.md §5a: libp2p churns hard).
 libp2p = { version = "=0.56.0", features = ["ed25519", "tcp", "noise", "yamux", "tokio", "macros", "request-response"] }
