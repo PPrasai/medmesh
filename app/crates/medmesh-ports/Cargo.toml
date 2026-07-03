@@ -10,3 +10,5 @@ workspace = true
 [dependencies]
 medmesh-core.workspace = true
 async-trait.workspace = true
+thiserror.workspace = true
+tokio.workspace = true

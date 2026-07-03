@@ -1,2 +1,17 @@
 //! libp2p control plane + transfer-stream multiplexing (implements `TransportPort`).
 //! Milestone 2.
+
+mod codec;
+mod error;
+mod port;
+mod swarm;
+
+pub use codec::{ControlCodec, CONTROL_PROTOCOL, TRANSFER_PROTOCOL};
+pub use error::Error;
+pub use port::Libp2pTransport;
+pub use swarm::{build_swarm, ControlBehaviour};
+
+// Re-exported so callers (node composition root, tests) don't need a direct libp2p
+// dependency just to construct a node identity or listen address.
+pub use libp2p::identity::Keypair;
+pub use libp2p::{Multiaddr, PeerId};
