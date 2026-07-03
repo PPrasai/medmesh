@@ -12,3 +12,9 @@ medmesh-core.workspace = true
 medmesh-ports.workspace = true
 medmesh-protocol.workspace = true
 async-trait.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+medmesh-storage.workspace = true
+tokio.workspace = true
+ed25519-dalek.workspace = true
