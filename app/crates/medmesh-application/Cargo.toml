@@ -14,9 +14,9 @@ medmesh-protocol.workspace = true
 async-trait.workspace = true
 thiserror.workspace = true
 uuid.workspace = true
+serde_json.workspace = true
 
 [dev-dependencies]
 medmesh-storage.workspace = true
 tokio.workspace = true
 ed25519-dalek.workspace = true
-serde_json.workspace = true
