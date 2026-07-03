@@ -92,7 +92,7 @@ pub fn validate_handshake(check: HandshakeCheck<'_>) -> Result<(), HandshakeReje
     if !check.signature_valid {
         return Err(HandshakeRejection::InvalidSignature);
     }
-    if major_version(check.remote_protocol_version) != major_version(check.local_protocol_version) {
+    if !crate::is_major_compatible(check.remote_protocol_version, check.local_protocol_version) {
         return Err(HandshakeRejection::IncompatibleMajorVersion);
     }
     if check.remote_network_id != check.local_network_id {
@@ -102,10 +102,6 @@ pub fn validate_handshake(check: HandshakeCheck<'_>) -> Result<(), HandshakeReje
         return Err(HandshakeRejection::OrgNotActiveMember);
     }
     Ok(())
-}
-
-fn major_version(version: &str) -> &str {
-    version.split('.').next().unwrap_or(version)
 }
 
 #[cfg(test)]

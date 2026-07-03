@@ -9,7 +9,7 @@ mod state;
 mod vocabulary;
 
 pub use error::DomainError;
-pub use ids::{FederationStudyId, NodeId, OperationId, OrganizationId};
+pub use ids::{FederationStudyId, MessageId, NodeId, OperationId, OrganizationId};
 pub use state::{
     ConnectionState, GrantStatus, NodeMode, PendingOperationStatus, TransferDirection,
     TransferStatus, TrustStatus, WorkflowStatus,

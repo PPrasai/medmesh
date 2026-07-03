@@ -71,3 +71,8 @@ uuid_newtype!(
     /// Idempotency key for a command/on-ledger event (ADR-0004).
     OperationId
 );
+uuid_newtype!(
+    /// Globally unique per protocol message; a duplicate is rejected (replay protection,
+    /// `05_protocol_and_ledger.md` §3).
+    MessageId
+);
