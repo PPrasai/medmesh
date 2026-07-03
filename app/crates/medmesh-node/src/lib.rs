@@ -1,15 +1,35 @@
 //! Composition root: DI, startup, supervision, shutdown. No business logic — wires adapter
 //! implementations into `medmesh-application` (04_architecture.md §3).
 
+mod identity;
+mod membership;
+
+use std::collections::HashSet;
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::Arc;
+
 use anyhow::Context;
-use medmesh_config::{LogFormat, LogLevel, Observability, RawConfig};
-use medmesh_core::NodeMode;
+use futures::StreamExt;
+use libp2p::multiaddr::Protocol;
+use libp2p::swarm::SwarmEvent;
+use libp2p::{Multiaddr, PeerId};
+use medmesh_config::{LogFormat, LogLevel, Networking, Observability, RawConfig};
+use medmesh_core::NodeId;
+use medmesh_ports::TransportEvent;
+use medmesh_transport::{run_node, LifecycleContext, LocalIdentity};
 use tokio::net::TcpListener;
+use tokio::sync::{broadcast, Notify};
 use tokio::task::JoinHandle;
 
-/// A fully booted node: the open storage pool and the running admin API server.
+use membership::ProvisionalMembership;
+
+/// A fully booted node: the open storage pool, the node's libp2p identity + actual bound
+/// listen addresses (so another node's config can bootstrap from this one), and the running
+/// admin API server.
 pub struct BootedNode {
     pub db: sqlx::SqlitePool,
+    pub peer_id: PeerId,
+    pub swarm_listen_addrs: Vec<Multiaddr>,
     pub local_addr: std::net::SocketAddr,
     server_task: JoinHandle<Result<(), std::io::Error>>,
 }
@@ -25,13 +45,11 @@ impl BootedNode {
     }
 }
 
-/// Boots a node from an already-resolved, already-validated config: initializes logging,
-/// opens storage, determines operating mode, and starts the admin API's `/health` endpoint.
-///
-/// Milestone 1 has no PACS/ledger/transport adapters wired yet (01_foundation.md: "Out of
-/// scope: Networking, ... Orthanc, ledger, transfers"), so mode is always `LOCAL_ONLY` and
-/// `orthanc`/`ledger`/`peers` are always down/zero — computed for real once those adapters
-/// land in later milestones.
+/// Boots a node from an already-resolved, already-validated config: initializes logging, opens
+/// storage, materializes the node identity key, starts the libp2p swarm (listening + bootstrap
+/// dialing, M2 T4), and starts the admin API's `/health` endpoint reporting the live peer
+/// count. `PACS`/`ledger` adapters aren't wired yet (later milestones), so `orthanc`/`ledger`
+/// stay reported down.
 pub async fn bootstrap(config: &RawConfig) -> anyhow::Result<BootedNode> {
     init_logging(&config.observability);
 
@@ -39,11 +57,65 @@ pub async fn bootstrap(config: &RawConfig) -> anyhow::Result<BootedNode> {
         .await
         .context("failed to open storage")?;
 
+    let keypair = identity::load_node_keypair(&config.node_identity.node_private_key_source)
+        .context("failed to materialize node identity key")?;
+    let local_identity = LocalIdentity {
+        node_id: config.node_identity.node_id,
+        organization_id: config.node_identity.organization_id,
+        network_id: config.networking.network_id.clone(),
+        keypair: keypair.clone(),
+    };
+
+    let listen_addrs = parse_listen_addresses(&config.networking)?;
+    let bootstrap_peers = parse_bootstrap_peers(&config.networking)?;
+
+    let mut swarm = medmesh_transport::build_swarm(keypair, &listen_addrs)
+        .context("failed to build the libp2p swarm")?;
+    let peer_id = *swarm.local_peer_id();
+
+    // Drain the `NewListenAddr` events `build_swarm`'s `listen_on` calls will have queued, so
+    // `BootedNode` can report the real bound addresses (e.g. a `/tcp/0` resolves to the actual
+    // OS-assigned port) before handing the swarm off to the background `run_node` task.
+    let mut swarm_listen_addrs = Vec::with_capacity(listen_addrs.len());
+    let drain_listen_addrs = async {
+        while swarm_listen_addrs.len() < listen_addrs.len() {
+            if let SwarmEvent::NewListenAddr { address, .. } = swarm.select_next_some().await {
+                swarm_listen_addrs.push(address);
+            }
+        }
+    };
+    tokio::time::timeout(std::time::Duration::from_secs(5), drain_listen_addrs)
+        .await
+        .context("timed out waiting for the libp2p swarm to start listening")?;
+
+    let peer_cache: Arc<dyn medmesh_ports::PeerCachePort> =
+        Arc::new(medmesh_storage::SqlitePeerCache::new(db.clone()));
+    let membership: Arc<dyn medmesh_ports::MembershipPort> = Arc::new(ProvisionalMembership);
+    let (events_tx, _) = broadcast::channel::<TransportEvent>(64);
+    let force_disconnect = Arc::new(Notify::new());
+    let peers = Arc::new(AtomicU32::new(0));
+
+    spawn_peer_counter(events_tx.subscribe(), peers.clone());
+
+    {
+        let events_tx = events_tx.clone();
+        let force_disconnect = force_disconnect.clone();
+        tokio::spawn(async move {
+            let ctx = LifecycleContext {
+                identity: &local_identity,
+                membership: membership.as_ref(),
+                peer_cache: peer_cache.as_ref(),
+                events: &events_tx,
+                force_disconnect: &force_disconnect,
+            };
+            run_node(&mut swarm, bootstrap_peers, &ctx).await
+        });
+    }
+
     let health_state = medmesh_api::HealthState {
-        mode: NodeMode::LocalOnly,
+        peers,
         orthanc_up: false,
         ledger_up: false,
-        peers: 0,
     };
     let router = medmesh_api::router(health_state);
 
@@ -54,15 +126,73 @@ pub async fn bootstrap(config: &RawConfig) -> anyhow::Result<BootedNode> {
         .local_addr()
         .context("admin API listener has no local address")?;
 
-    tracing::info!(%local_addr, mode = %health_state.mode, "medmesh-node admin API listening");
+    tracing::info!(%local_addr, "medmesh-node admin API listening");
 
     let server_task = tokio::spawn(async move { axum::serve(listener, router).await });
 
     Ok(BootedNode {
         db,
+        peer_id,
+        swarm_listen_addrs,
         local_addr,
         server_task,
     })
+}
+
+/// Maintains the live connected-peer count from the transport's event stream. A `HashSet`
+/// (keyed by `NodeId`) avoids double-counting a peer that re-handshakes without an intervening
+/// disconnect.
+fn spawn_peer_counter(mut events: broadcast::Receiver<TransportEvent>, peers: Arc<AtomicU32>) {
+    tokio::spawn(async move {
+        let mut connected: HashSet<NodeId> = HashSet::new();
+        loop {
+            match events.recv().await {
+                Ok(TransportEvent::PeerConnected(id)) => {
+                    connected.insert(id);
+                }
+                Ok(TransportEvent::PeerDisconnected(id)) => {
+                    connected.remove(&id);
+                }
+                Ok(TransportEvent::Inbound { .. }) => {}
+                Err(broadcast::error::RecvError::Lagged(_)) => continue,
+                Err(broadcast::error::RecvError::Closed) => break,
+            }
+            peers.store(connected.len() as u32, Ordering::Relaxed);
+        }
+    });
+}
+
+fn parse_listen_addresses(networking: &Networking) -> anyhow::Result<Vec<Multiaddr>> {
+    networking
+        .listen_addresses
+        .iter()
+        .map(|a| {
+            a.parse()
+                .with_context(|| format!("invalid listen address {a}"))
+        })
+        .collect()
+}
+
+/// Each `bootstrap_peers` entry must end with `/p2p/<PeerId>` so the node knows who it expects
+/// to reach before dialing (a permissioned consortium doesn't dial blind).
+fn parse_bootstrap_peers(networking: &Networking) -> anyhow::Result<Vec<(PeerId, Multiaddr)>> {
+    networking
+        .bootstrap_peers
+        .iter()
+        .map(|a| {
+            let addr: Multiaddr = a
+                .parse()
+                .with_context(|| format!("invalid bootstrap multiaddr {a}"))?;
+            let mut components: Vec<Protocol> = addr.iter().collect();
+            match components.pop() {
+                Some(Protocol::P2p(peer_id)) => {
+                    let stripped: Multiaddr = components.into_iter().collect();
+                    Ok((peer_id, stripped))
+                }
+                _ => anyhow::bail!("bootstrap peer `{a}` must end with /p2p/<PeerId>"),
+            }
+        })
+        .collect()
 }
 
 fn init_logging(observability: &Observability) {

@@ -1993,7 +1993,10 @@ name = "medmesh-node"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "async-trait",
  "axum",
+ "futures",
+ "libp2p",
  "medmesh-api",
  "medmesh-application",
  "medmesh-config",

@@ -60,7 +60,9 @@ impl LocalIdentity {
             .map_err(|_| HandshakeError::NotEd25519)
     }
 
-    fn sign(&self) -> Result<SignedHandshake, HandshakeError> {
+    /// Builds and signs a fresh `SignedHandshake` for this identity. `pub(crate)`: reused by
+    /// `node_loop`'s single-swarm, multi-peer event loop (M2 T4).
+    pub(crate) fn sign(&self) -> Result<SignedHandshake, HandshakeError> {
         let message = HandshakeMessage {
             sender_node_id: self.node_id,
             protocol_version: PROTOCOL_VERSION.to_string(),
@@ -79,7 +81,11 @@ impl LocalIdentity {
     }
 }
 
-fn check_against<'a>(signed: &'a SignedHandshake, local: &'a LocalIdentity) -> HandshakeCheck<'a> {
+/// `pub(crate)`: reused by `node_loop` (M2 T4).
+pub(crate) fn check_against<'a>(
+    signed: &'a SignedHandshake,
+    local: &'a LocalIdentity,
+) -> HandshakeCheck<'a> {
     let signature_valid = verify_ed25519(
         &signed.message.payload.public_key,
         &signed.message.signable_bytes(),

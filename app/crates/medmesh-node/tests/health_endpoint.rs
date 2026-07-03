@@ -88,7 +88,7 @@ fn test_config(sqlite_path: &str) -> Value {
 
 #[tokio::test]
 async fn health_endpoint_returns_200_with_valid_body() {
-    std::env::set_var("MEDMESH_NODE_TEST_KEY", "test-key-material");
+    std::env::set_var("MEDMESH_NODE_TEST_KEY", "11".repeat(32));
     std::env::set_var("MEDMESH_NODE_TEST_ADMIN_TOKEN", "test-admin-token");
 
     let sqlite_path = temp_sqlite_path();
