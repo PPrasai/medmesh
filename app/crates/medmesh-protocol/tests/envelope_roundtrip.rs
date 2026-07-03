@@ -3,32 +3,11 @@
 //! event payload from events.schema.json."
 
 use medmesh_core::{FederationStudyId, MessageId, NodeId, OperationId, OrganizationId};
-use medmesh_protocol::{Envelope, LedgerEventBase, OnLedgerEventPayload, ENVELOPE_FIELDS};
+use medmesh_protocol::{
+    Envelope, LedgerEventBase, OnLedgerEventPayload, ENVELOPE_FIELDS, KNOWN_MESSAGE_TYPES,
+};
 use serde_json::Value;
 use std::collections::BTreeSet;
-
-/// Every `message_type` the envelope schema declares (`message_envelope.schema.json`).
-const ALL_MESSAGE_TYPES: &[&str] = &[
-    "Handshake",
-    "Heartbeat",
-    "Disconnect",
-    "RegisterStudy",
-    "RequestTransfer",
-    "GrantAccess",
-    "AcceptTransfer",
-    "RejectTransfer",
-    "RevokeAccess",
-    "RequestDeletion",
-    "StudyRegistered",
-    "TransferRequested",
-    "AccessGranted",
-    "TransferCompleted",
-    "AccessRevoked",
-    "DeletionAcknowledged",
-    "TransferReceipt",
-    "TransferSessionProposal",
-    "TransferSessionAccept",
-];
 
 fn sample_envelope(message_type: &str) -> Envelope {
     Envelope {
@@ -57,7 +36,7 @@ fn object_keys(value: &Value) -> BTreeSet<String> {
 fn every_message_type_round_trips_with_the_exact_schema_field_set() {
     let expected_fields: BTreeSet<String> = ENVELOPE_FIELDS.iter().map(|s| s.to_string()).collect();
 
-    for &message_type in ALL_MESSAGE_TYPES {
+    for &message_type in KNOWN_MESSAGE_TYPES {
         let envelope = sample_envelope(message_type);
 
         let json = serde_json::to_value(&envelope).expect("envelope serializes to JSON");
