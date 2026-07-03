@@ -13,6 +13,7 @@ medmesh-ports.workspace = true
 medmesh-protocol.workspace = true
 async-trait.workspace = true
 thiserror.workspace = true
+uuid.workspace = true
 
 [dev-dependencies]
 medmesh-storage.workspace = true

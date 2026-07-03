@@ -138,7 +138,13 @@ impl MockOutbox {
 #[async_trait]
 impl OutboxPort for MockOutbox {
     async fn enqueue(&self, op: PendingOperation) -> Result<(), OutboxError> {
-        self.ops.lock().unwrap().insert(op.operation_id, op);
+        // A crash-safe caller may re-enqueue the same operation_id on resume — first write
+        // wins, matching `SqliteOutbox`'s `ON CONFLICT DO NOTHING`.
+        self.ops
+            .lock()
+            .unwrap()
+            .entry(op.operation_id)
+            .or_insert(op);
         Ok(())
     }
 
