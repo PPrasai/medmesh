@@ -2,15 +2,17 @@
 //! Pure, no IO — state lives in `medmesh-storage` behind ports.
 
 mod envelope;
-mod event_payloads;
 mod handshake;
 mod message_type;
 mod replay;
 mod signature;
 mod version;
 
+// Lives in `core`, not here: both `ports` (`LedgerPort::submit`) and `protocol` (envelope
+// payload encoding) need it, and `core` is the only crate both may depend on.
+pub use medmesh_core::{LedgerEventBase, OnLedgerEventPayload};
+
 pub use envelope::{Envelope, ENVELOPE_FIELDS};
-pub use event_payloads::{LedgerEventBase, OnLedgerEventPayload};
 pub use handshake::{
     validate_handshake, HandshakeCheck, HandshakeMessage, HandshakePayload, HandshakeRejection,
     HandshakeResponse, SignedHandshake,

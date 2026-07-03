@@ -76,3 +76,7 @@ uuid_newtype!(
     /// `05_protocol_and_ledger.md` §3).
     MessageId
 );
+uuid_newtype!(
+    /// Identity of a saga/orchestration instance (`workflow_instances`, `db_schema.sql`).
+    WorkflowId
+);

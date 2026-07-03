@@ -1,9 +1,9 @@
-//! On-ledger event payload shapes (M3 T1), matching `events.schema.json`'s `LedgerEventBase`
-//! plus per-event extensions exactly. These are the concrete types a ledger-event envelope's
-//! `payload` bytes decode to once SCALE-encoded — `medmesh-protocol`'s generic envelope
-//! (`envelope.rs`) never interprets them itself.
+//! On-ledger event payload shapes, matching `events.schema.json`'s `LedgerEventBase` plus
+//! per-event extensions exactly. Lives in `core` (not `protocol`) because both `ports`
+//! (`LedgerPort::submit`) and `protocol` (envelope payload encoding) need this shape, and
+//! `core` is the only crate both may depend on (`04_architecture.md` §3).
 
-use medmesh_core::{FederationStudyId, OperationId, OrganizationId};
+use crate::{FederationStudyId, OperationId, OrganizationId};
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -56,4 +56,30 @@ pub enum OnLedgerEventPayload {
         base: LedgerEventBase,
         revocation_operation_id: OperationId,
     },
+}
+
+impl OnLedgerEventPayload {
+    /// The event's `operation_id`, common to every variant via `LedgerEventBase`.
+    pub fn operation_id(&self) -> OperationId {
+        match self {
+            Self::StudyRegistered { base }
+            | Self::TransferRequested { base, .. }
+            | Self::AccessGranted { base, .. }
+            | Self::TransferCompleted { base, .. }
+            | Self::AccessRevoked { base, .. }
+            | Self::DeletionAcknowledged { base, .. } => base.operation_id,
+        }
+    }
+
+    /// The event's `federation_study_id`, common to every variant via `LedgerEventBase`.
+    pub fn federation_study_id(&self) -> FederationStudyId {
+        match self {
+            Self::StudyRegistered { base }
+            | Self::TransferRequested { base, .. }
+            | Self::AccessGranted { base, .. }
+            | Self::TransferCompleted { base, .. }
+            | Self::AccessRevoked { base, .. }
+            | Self::DeletionAcknowledged { base, .. } => base.federation_study_id,
+        }
+    }
 }

@@ -4,12 +4,14 @@
 mod macros;
 
 mod error;
+mod event_payloads;
 mod ids;
 mod state;
 mod vocabulary;
 
 pub use error::DomainError;
-pub use ids::{FederationStudyId, MessageId, NodeId, OperationId, OrganizationId};
+pub use event_payloads::{LedgerEventBase, OnLedgerEventPayload};
+pub use ids::{FederationStudyId, MessageId, NodeId, OperationId, OrganizationId, WorkflowId};
 pub use state::{
     ConnectionState, GrantStatus, NodeMode, PendingOperationStatus, TransferDirection,
     TransferStatus, TrustStatus, WorkflowStatus,
