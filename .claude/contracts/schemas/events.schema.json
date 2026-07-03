@@ -51,6 +51,18 @@
       ]
     },
 
+    "HandshakePayload": {
+      "type": "object",
+      "description": "Payload of a Handshake command (message_envelope.schema.json, message_type=Handshake). Adds only what the envelope does not already carry: node_id is the envelope's sender_node_id; protocol_version, timestamp, and signature are the envelope's own fields (ADR-0019).",
+      "additionalProperties": false,
+      "required": ["organization_id", "public_key", "network_id"],
+      "properties": {
+        "organization_id": { "$ref": "#/$defs/Uuid" },
+        "public_key": { "type": "string", "pattern": "^[0-9a-f]{64}$", "description": "Ed25519 public key, 32 bytes hex (node identity key, ADR-0011)." },
+        "network_id": { "type": "string", "minLength": 1, "description": "Must exactly match the receiving node's config networking.network_id or the handshake is rejected (network_id_mismatch)." }
+      }
+    },
+
     "LedgerWriter": {
       "type": "string",
       "enum": ["Custodian", "Consumer"],

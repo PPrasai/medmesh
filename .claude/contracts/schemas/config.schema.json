@@ -33,8 +33,9 @@
     "networking": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["listen_addresses", "connection_timeout_ms", "heartbeat_interval_ms"],
+      "required": ["network_id", "listen_addresses", "connection_timeout_ms", "heartbeat_interval_ms"],
       "properties": {
+        "network_id": { "type": "string", "minLength": 1, "description": "Per-deployment consortium/network identifier (e.g. distinguishes testnet from mainnet), exchanged in the handshake payload and checked for an exact match before any membership check (ADR-0019)." },
         "listen_addresses": { "type": "array", "items": { "type": "string", "pattern": "^/(ip4|ip6|dns4|dns6)/" }, "minItems": 1, "description": "libp2p multiaddrs (syntactically validated)." },
         "bootstrap_peers": { "type": "array", "items": { "type": "string", "pattern": "^/(ip4|ip6|dns4|dns6)/" }, "default": [], "description": "Optional; empty ⇒ degraded/local-only startup is allowed." },
         "connection_timeout_ms": { "type": "integer", "minimum": 100, "maximum": 120000 },

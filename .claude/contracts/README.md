@@ -14,7 +14,8 @@ this Rust one.
 
 - `schemas/`
   - `events.schema.json` — the **canonical** command + event vocabulary (ADR-0001), on-ledger vs
-    local classification (ADR-0010), event payload shapes, and ledger-writer ownership.
+    local classification (ADR-0010), event payload shapes, ledger-writer ownership, and the
+    `Handshake` command's payload shape (`HandshakePayload`, ADR-0019).
   - `message_envelope.schema.json` — the protocol message envelope + replay fields.
   - `transfer_session.schema.json` — transfer-session control messages
     (`TransferSessionProposal`/`Accept`/`Receipt`), including delivery of the expected integrity

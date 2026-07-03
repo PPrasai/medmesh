@@ -10,6 +10,31 @@ ledger spike). These decisions are binding on the specs, contracts, and plans in
 
 ---
 
+## 2026-07-03 — ADR-0019 — Handshake payload contract + `network_id` (resolves a gap found implementing M2 T2)
+- Context: `05_protocol_and_ledger.md` §2 requires the handshake to exchange "org id, node id,
+  public key, protocol version, network id, timestamp, and a signature," but no contract
+  defined this payload's shape, and `network_id` did not exist anywhere — not in
+  `config.schema.json`, not in `message_envelope.schema.json`, not in any test vector. M2 T2
+  (authenticated handshake) cannot be implemented against undefined behavior (CLAUDE.md §1.6).
+- Decision: The `Handshake` command's `payload` (carried in the generic envelope,
+  `message_envelope.schema.json`, `message_type = "Handshake"`) adds only the fields the
+  envelope does not already supply: `organization_id` (uuid) and `public_key` (Ed25519 public
+  key, hex). `node_id` is the envelope's `sender_node_id`; `protocol_version`, `timestamp`, and
+  `signature` are the envelope's own fields — the handshake payload does not duplicate them.
+  `network_id` is a **new required field** in `config.schema.json`'s `networking` object (a
+  per-deployment consortium identifier, e.g. distinguishing a testnet from mainnet), carried in
+  the handshake payload and checked for an exact match before any membership check; a mismatch
+  terminates the connection with reason `network_id_mismatch`. Shape:
+  `events.schema.json#/$defs/HandshakePayload`; rejection cases in
+  `envelope_validation.vectors.json`.
+- Why: Reusing the envelope's own identity/version/timing fields avoids two possibly-conflicting
+  copies of the same fact (e.g. a payload `protocol_version` disagreeing with the envelope's);
+  `network_id` needs a wire representation because it's the field that lets two otherwise-valid,
+  otherwise-signed peers refuse each other when they belong to different consortium networks.
+- Rules out: A Handshake payload re-declaring `node_id`/`protocol_version`/`timestamp`; treating
+  `network_id` as config-only/implicit with no on-wire check.
+- Status: accepted
+
 ## 2026-07-01 — ADR-0018 — No web/GUI frontend; the REST admin API is the operator interface
 - Context: The design set had no frontend. On review this was questioned as a possible gap, but
   the source docs already list a "web administration interface" as future work

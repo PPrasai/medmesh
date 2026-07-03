@@ -58,6 +58,20 @@
       "prior_state": { "last_sequence": 0, "seen_message_ids": [], "seen_operation_ids": [] },
       "message": { "protocol_version": "1.0.0", "message_type": "Handshake", "sequence_number": 1, "signature_valid": true, "org_membership": "SUSPENDED" },
       "expect": { "accept": false, "reason": "org_not_active_member" }
+    },
+    {
+      "name": "handshake with matching network_id is accepted (ADR-0019)",
+      "prior_state": { "last_sequence": 0, "seen_message_ids": [], "seen_operation_ids": [] },
+      "message": { "protocol_version": "1.0.0", "message_type": "Handshake", "sequence_number": 1, "signature_valid": true, "network_id": "medmesh-test-network" },
+      "local_network_id": "medmesh-test-network",
+      "expect": { "accept": true }
+    },
+    {
+      "name": "handshake with mismatched network_id is rejected before membership is checked (ADR-0019)",
+      "prior_state": { "last_sequence": 0, "seen_message_ids": [], "seen_operation_ids": [] },
+      "message": { "protocol_version": "1.0.0", "message_type": "Handshake", "sequence_number": 1, "signature_valid": true, "network_id": "other-network", "org_membership": "TRUSTED" },
+      "local_network_id": "medmesh-test-network",
+      "expect": { "accept": false, "reason": "network_id_mismatch" }
     }
   ]
 }

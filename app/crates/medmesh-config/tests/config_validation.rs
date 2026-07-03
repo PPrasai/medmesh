@@ -34,6 +34,7 @@ fn baseline_config() -> Value {
             "node_private_key_source": { "env_var": "MEDMESH_TEST_NODE_KEY" }
         },
         "networking": {
+            "network_id": "medmesh-test-network",
             "listen_addresses": ["/ip4/0.0.0.0/tcp/4001"],
             "bootstrap_peers": [],
             "connection_timeout_ms": 5000,

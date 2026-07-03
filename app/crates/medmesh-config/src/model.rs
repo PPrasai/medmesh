@@ -68,6 +68,9 @@ pub struct EnvVarSource {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Networking {
+    /// Per-deployment consortium/network identifier, exchanged in the handshake payload and
+    /// checked for an exact match before any membership check (ADR-0019).
+    pub network_id: String,
     pub listen_addresses: Vec<String>,
     #[serde(default)]
     pub bootstrap_peers: Vec<String>,

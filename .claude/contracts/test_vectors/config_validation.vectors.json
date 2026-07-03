@@ -29,6 +29,11 @@
       "expect": { "valid": false, "errorField": "networking.listen_addresses" }
     },
     {
+      "name": "missing network_id fails fast (ADR-0019)",
+      "mutations": { "networking.network_id": "__delete__" },
+      "expect": { "valid": false, "errorField": "networking.network_id" }
+    },
+    {
       "name": "empty bootstrap_peers is allowed (degraded/local-only startup)",
       "mutations": { "networking.bootstrap_peers": [] },
       "expect": { "valid": true }

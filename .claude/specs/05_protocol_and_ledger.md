@@ -22,11 +22,14 @@ Commands and events are disjoint. `LedgerCommitted` is **not** an event — comm
 ## 2. Connection lifecycle & handshake
 
 `DISCONNECTED → CONNECTING → HANDSHAKE → AUTHENTICATED → READY → DISCONNECTED`. Only `READY`
-peers exchange protocol messages. The handshake exchanges org id, node id, public key,
-supported protocol version, network id, timestamp, and a signature. Validation requires: valid
-signature (node identity key, ADR-0011), **compatible major protocol version**, matching network
-id, and **ledger-derived active membership** for the org (ADR-0007). Any failure terminates the
-connection.
+peers exchange protocol messages. The handshake is a `Handshake` command carried in the standard
+message envelope; its payload adds only `organization_id`, `public_key`, and `network_id` —
+`node_id`, `protocol_version`, `timestamp`, and `signature` are the envelope's own fields, not
+duplicated in the payload (`events.schema.json#/$defs/HandshakePayload`, ADR-0019). Validation
+requires, in order: valid signature (node identity key, ADR-0011), **compatible major protocol
+version**, matching `network_id` (config `networking.network_id`; mismatch ⇒
+`network_id_mismatch`), and **ledger-derived active membership** for the org (ADR-0007). Any
+failure terminates the connection.
 
 ## 3. Message envelope & replay protection
 
