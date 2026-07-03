@@ -17,7 +17,7 @@ pub use idempotency::{IdempotencyError, IdempotencyStorePort};
 pub use ledger::{LedgerError, LedgerPort};
 pub use membership::MembershipPort;
 pub use outbox::{OutboxError, OutboxPort, PendingOperation};
-pub use pacs::{PacsError, PacsPort};
+pub use pacs::{PacsError, PacsPort, PacsStudyMetadata};
 pub use peer_cache::{PeerCacheError, PeerCachePort, PeerCacheRow};
 pub use replay_guard::{ReplayGuardError, ReplayGuardPort};
 pub use transfer::{TransferError, TransferPort};

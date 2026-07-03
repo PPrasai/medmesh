@@ -11,3 +11,13 @@ workspace = true
 medmesh-core.workspace = true
 medmesh-ports.workspace = true
 async-trait.workspace = true
+tokio.workspace = true
+dicom-object.workspace = true
+dicom-core.workspace = true
+dicom-dictionary-std.workspace = true
+tar.workspace = true
+sha2.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

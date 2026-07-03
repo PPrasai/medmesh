@@ -195,6 +195,17 @@ pub struct MockPacs;
 
 #[async_trait]
 impl PacsPort for MockPacs {
+    async fn discover(&self) -> Result<Vec<crate::PacsStudyMetadata>, PacsError> {
+        Ok(Vec::new())
+    }
+
+    async fn metadata(
+        &self,
+        local_pacs_reference: &str,
+    ) -> Result<crate::PacsStudyMetadata, PacsError> {
+        Err(PacsError::NotFound(local_pacs_reference.to_string()))
+    }
+
     async fn export(&self, _local_pacs_reference: &str) -> Result<PathBuf, PacsError> {
         Err(PacsError::Unavailable)
     }
