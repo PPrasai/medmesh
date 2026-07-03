@@ -4,6 +4,7 @@
 mod envelope;
 mod event_payloads;
 mod handshake;
+mod replay;
 mod signature;
 mod version;
 
@@ -13,5 +14,6 @@ pub use handshake::{
     validate_handshake, HandshakeCheck, HandshakeMessage, HandshakePayload, HandshakeRejection,
     HandshakeResponse, SignedHandshake,
 };
+pub use replay::{check_replay, ReplayCheck, ReplayRejection};
 pub use signature::{verify_ed25519, SignatureError};
 pub use version::is_major_compatible;

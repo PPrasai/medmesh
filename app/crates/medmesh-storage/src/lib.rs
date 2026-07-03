@@ -1,15 +1,20 @@
 //! SQLite persistence via `sqlx` — schema migrations + init, plus port implementations as
-//! each milestone needs them (`peer_cache` lands with M2 T3).
+//! each milestone needs them (`peer_cache` landed with M2 T3; `replay_guard`/`idempotency`
+//! land with M3 T3).
 
 mod error;
+mod idempotency;
 mod migrate;
 mod peer_cache;
+mod replay_guard;
 
 use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions};
 use sqlx::SqlitePool;
 
 pub use error::StorageError;
+pub use idempotency::SqliteIdempotencyStore;
 pub use peer_cache::SqlitePeerCache;
+pub use replay_guard::SqliteReplayGuard;
 
 /// Opens (creating if missing) the SQLite database at `sqlite_path`, enables WAL mode and
 /// foreign-key enforcement on every pooled connection, and runs migrations idempotently.
