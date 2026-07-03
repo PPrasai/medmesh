@@ -2,7 +2,9 @@
 //! only; `medmesh-application` depends on these traits, adapters implement them.
 
 mod membership;
+mod peer_cache;
 mod transport;
 
 pub use membership::MembershipPort;
+pub use peer_cache::{PeerCacheError, PeerCachePort, PeerCacheRow};
 pub use transport::{TransportError, TransportEvent, TransportPort};

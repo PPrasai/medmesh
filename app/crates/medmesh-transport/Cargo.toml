@@ -19,3 +19,6 @@ thiserror.workspace = true
 tracing.workspace = true
 parity-scale-codec.workspace = true
 chrono.workspace = true
+
+[dev-dependencies]
+medmesh-storage.workspace = true

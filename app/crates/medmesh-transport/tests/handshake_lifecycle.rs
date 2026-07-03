@@ -65,10 +65,15 @@ async fn valid_peer_completes_a_mutual_handshake() {
     );
 
     let seen_by_dialer = dial_result.expect("dialer completes the handshake");
-    let seen_by_listener = accept_result.expect("listener completes the handshake");
+    let (listener_saw_peer_id, seen_by_listener) =
+        accept_result.expect("listener completes the handshake");
 
     assert_eq!(seen_by_dialer.sender_node_id, identity_a.node_id);
     assert_eq!(seen_by_listener.sender_node_id, identity_b.node_id);
+    assert_eq!(
+        listener_saw_peer_id,
+        PeerId::from(identity_b.keypair.public())
+    );
 }
 
 #[tokio::test]

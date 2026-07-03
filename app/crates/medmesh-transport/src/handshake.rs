@@ -174,15 +174,16 @@ async fn decode_and_validate_response(
 }
 
 /// Waits for the next inbound handshake request, validates it, and responds. Returns the
-/// peer's verified `HandshakeMessage` on success; on rejection, sends the rejection reason and
-/// returns an error so the caller can close the connection.
+/// dialer's libp2p `PeerId` and its verified `HandshakeMessage` on success; on rejection,
+/// sends the rejection reason and returns an error so the caller can close the connection.
 pub async fn accept_handshake(
     swarm: &mut Swarm<ControlBehaviour>,
     identity: &LocalIdentity,
     membership: &dyn MembershipPort,
-) -> Result<HandshakeMessage, HandshakeError> {
+) -> Result<(PeerId, HandshakeMessage), HandshakeError> {
     loop {
         if let SwarmEvent::Behaviour(request_response::Event::Message {
+            peer,
             message:
                 request_response::Message::Request {
                     request, channel, ..
@@ -208,7 +209,7 @@ pub async fn accept_handshake(
                         .map_err(|_| {
                             HandshakeError::Inbound("response channel closed".to_string())
                         })?;
-                    Ok(signed.message)
+                    Ok((peer, signed.message))
                 }
                 Err(rejection) => {
                     let response = HandshakeResponse::Rejected(rejection.as_str().to_string());

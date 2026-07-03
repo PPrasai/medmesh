@@ -4,12 +4,14 @@
 mod codec;
 mod error;
 mod handshake;
+mod lifecycle;
 mod port;
 mod swarm;
 
 pub use codec::{ControlCodec, CONTROL_PROTOCOL, TRANSFER_PROTOCOL};
 pub use error::Error;
 pub use handshake::{accept_handshake, dial_and_handshake, HandshakeError, LocalIdentity};
+pub use lifecycle::{run_as_dialer, run_as_listener, LifecycleContext, RECONNECT_BACKOFF};
 pub use port::Libp2pTransport;
 pub use swarm::{build_swarm, ControlBehaviour};
 

@@ -1,13 +1,15 @@
-//! SQLite persistence via `sqlx` — schema migrations + init. Repository/port implementations
-//! land in a later milestone (01_foundation.md T5 keeps this scoped to schema + init).
+//! SQLite persistence via `sqlx` — schema migrations + init, plus port implementations as
+//! each milestone needs them (`peer_cache` lands with M2 T3).
 
 mod error;
 mod migrate;
+mod peer_cache;
 
 use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions};
 use sqlx::SqlitePool;
 
 pub use error::StorageError;
+pub use peer_cache::SqlitePeerCache;
 
 /// Opens (creating if missing) the SQLite database at `sqlite_path`, enables WAL mode and
 /// foreign-key enforcement on every pooled connection, and runs migrations idempotently.

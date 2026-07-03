@@ -2076,6 +2076,7 @@ dependencies = [
  "medmesh-core",
  "medmesh-ports",
  "medmesh-protocol",
+ "medmesh-storage",
  "parity-scale-codec",
  "thiserror 2.0.18",
  "tokio",
