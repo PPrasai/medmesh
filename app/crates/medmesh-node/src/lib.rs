@@ -117,7 +117,22 @@ pub async fn bootstrap(config: &RawConfig) -> anyhow::Result<BootedNode> {
         orthanc_up: false,
         ledger_up: false,
     };
-    let router = medmesh_api::router(health_state);
+
+    let admin_token = std::env::var(&config.admin_api.token_source.env_var).with_context(|| {
+        format!(
+            "admin API token env var {} is not set",
+            config.admin_api.token_source.env_var
+        )
+    })?;
+    let admin_state = medmesh_api::AdminState {
+        // No real LedgerPort adapter exists yet (M7); the admin API drives the same
+        // provisional mock every M4 workflow test uses until then.
+        ledger: Arc::new(medmesh_ports::mocks::MockLedger::new()),
+        own_org_id: config.node_identity.organization_id,
+        admin_token: Arc::from(admin_token.as_str()),
+    };
+
+    let router = medmesh_api::router(health_state, admin_state);
 
     let listener = TcpListener::bind(&config.admin_api.bind_addr)
         .await

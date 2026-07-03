@@ -10,6 +10,41 @@ ledger spike). These decisions are binding on the specs, contracts, and plans in
 
 ---
 
+## 2026-07-04 — ADR-0021 — `medmesh-api` also depends on `medmesh-ports` (amends `04_architecture.md` §2's "api → core, application")
+- Context: M4 T5 wires the mutating admin endpoints to the workflow functions in
+  `medmesh-application` (`register_study`, `grant_access`, `revoke_access`), which take
+  `&dyn LedgerPort` (a `medmesh-ports` type) as a parameter. `AppService<'a>` (M4 T1) bundles
+  the ports as borrowed trait objects, but axum's `State` requires `Clone + 'static`, so the
+  admin router's state holds owned `Arc<dyn LedgerPort>` directly rather than a borrowed
+  `AppService`. Naming `LedgerPort` in that state struct requires `medmesh-ports` as a direct
+  dependency, which the original §2 table ("api → core, application") didn't anticipate.
+- Decision: `medmesh-api` may depend on `medmesh-ports` in addition to `core`/`application`,
+  strictly to hold port trait objects it passes through to `medmesh-application` workflow
+  calls — it still implements no port itself and contains no business logic. The machine-
+  checked dependency graph test never forbade this edge (only `application`/`protocol`/the
+  adapter crates have forbidden-edge lists); this ADR aligns the prose with that and with what
+  axum's ownership model actually requires.
+- Why: A borrowed `AppService<'a>` can't satisfy axum's `Clone + 'static` state bound; owned
+  `Arc<dyn Port>` fields are the standard fix, and that requires naming the port traits.
+- Rules out: `medmesh-api` implementing a port itself, or containing workflow/business logic —
+  it still only constructs inputs and calls into `medmesh-application`.
+- Status: accepted
+
+## 2026-07-03 — ADR-0020 — Node identity key material is a hex-encoded 32-byte Ed25519 seed
+- Context: `config.schema.json`'s `node_private_key_source` says the key is "materialized in
+  memory before runtime" but never pins the byte format an operator's key file or env var
+  actually holds. M2 T4 (`medmesh-node` composition) needs to load a real
+  `libp2p::identity::Keypair` to build the swarm, so the format can no longer stay unspecified.
+- Decision: Both `file_path` and `env_var` sources hold the same format: a 64-character
+  lowercase hex string decoding to the 32-byte Ed25519 secret seed (whitespace-trimmed). A
+  file contains just that string; an env var's value is that string.
+  `libp2p::identity::Keypair::ed25519_from_bytes` (or equivalent) derives the keypair from it.
+- Why: Hex is already the encoding used for every other key/signature field in the contracts
+  (`events.schema.json`, `db_schema.sql`); reusing it keeps one convention instead of adding
+  PEM/DER handling for a reference implementation.
+- Rules out: PEM/DER/raw-binary key files; different formats for `file_path` vs `env_var`.
+- Status: accepted
+
 ## 2026-07-03 — ADR-0019 — Handshake payload contract + `network_id` (resolves a gap found implementing M2 T2)
 - Context: `05_protocol_and_ledger.md` §2 requires the handshake to exchange "org id, node id,
   public key, protocol version, network id, timestamp, and a signature," but no contract

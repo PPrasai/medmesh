@@ -1941,9 +1941,14 @@ name = "medmesh-api"
 version = "0.1.0"
 dependencies = [
  "axum",
+ "chrono",
  "medmesh-application",
  "medmesh-core",
+ "medmesh-ports",
+ "reqwest",
  "serde",
+ "tokio",
+ "uuid",
 ]
 
 [[package]]

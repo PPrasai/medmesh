@@ -9,6 +9,13 @@ workspace = true
 
 [dependencies]
 medmesh-core.workspace = true
+medmesh-ports.workspace = true
 medmesh-application.workspace = true
 axum.workspace = true
 serde.workspace = true
+uuid.workspace = true
+chrono.workspace = true
+
+[dev-dependencies]
+tokio.workspace = true
+reqwest.workspace = true

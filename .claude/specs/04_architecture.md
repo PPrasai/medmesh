@@ -48,7 +48,9 @@ application → core, ports, protocol          (the domain; traits only, no conc
  │   adapters implement ports:
  │   transport, transfer, pacs, ledger, storage → core, ports (+ protocol where they (de)serialize)
  │   config → core
- │   api    → core, application
+ │   api    → core, application, ports (only to hold port trait objects it passes through to
+ │            application workflow calls — axum's Clone+'static State can't hold a borrowed
+ │            AppService; ADR-0021)
  │
 node → ALL crates   (composition root; wires adapter impls into application; no business logic)
 ```
