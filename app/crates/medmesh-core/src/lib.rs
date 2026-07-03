@@ -3,12 +3,17 @@
 
 mod macros;
 
+mod access_lifecycle;
 mod error;
 mod event_payloads;
 mod ids;
 mod state;
 mod vocabulary;
 
+pub use access_lifecycle::{
+    consumer_transition, custodian_transition, ConsumerAccessState, ConsumerEvent,
+    CustodianAccessState, CustodianEvent, TransitionRejection,
+};
 pub use error::DomainError;
 pub use event_payloads::{LedgerEventBase, OnLedgerEventPayload};
 pub use ids::{FederationStudyId, MessageId, NodeId, OperationId, OrganizationId, WorkflowId};

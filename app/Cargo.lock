@@ -1956,6 +1956,7 @@ dependencies = [
  "medmesh-ports",
  "medmesh-protocol",
  "medmesh-storage",
+ "serde_json",
  "thiserror 2.0.18",
  "tokio",
  "uuid",
