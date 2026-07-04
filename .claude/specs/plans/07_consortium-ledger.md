@@ -38,22 +38,48 @@ add on-chain validation, sync, and ledger-derived membership.
 - **Risk / notes:** spike code discarded (`.claude/spikes/substrate-probe*`, gitignored); only
   the recorded version set + API shape survive, per plan.
 
-### T1 — Substrate runtime: events, ownership, validation invariants
+### T1 — Substrate runtime: events, ownership, validation invariants  ✅ done
 - **Precondition:** T0 finding recorded and versions pinned.
-- **Change:** implement the consortium pallet(s): the on-ledger events with their ownership
-  (spec §8/§20 — six single-writer events plus the dual-signed `PatientMerged` exception),
-  signature verification by an **active member**, and the §9/§21 validation invariants (both
-  transfer orderings; transfer gated on active grant; duplicate operation_id rejected;
-  `StudyRegistered` requires `federation_patient_id`; `PatientMerged` requires both FPIDs to
-  pre-exist and a valid dual signature; alias→canonical resolution after a merge).
-- **Acceptance:** runtime tests iterate `ledger_invariants.vectors.json` — **author the
-  `PatientMerged`/FPID cases in this task** (handoff §2d's "author as you implement": adding
-  them earlier would fail against `medmesh-core`'s pre-refactor vocabulary enum, so they were
-  deliberately deferred to here, not added during the protocol-v2 spec pass). Every accept/reject
-  matches the same vectors the M4 derivation fold uses (validator and derivation agree).
-- **Risk / notes:** the validator and the application-side fold MUST agree — sharing one vectors
-  file is the guard against divergence (resolves B1/B2 across both layers, and now the v2
-  merge/FPID rules too).
+- **Change:** `app/ledger-node/` (a separate Cargo workspace, NOT part of `app/Cargo.toml` --
+  `medmesh-ledger` is only ever the client adapter, `04_architecture.md` §2) forked from the
+  pinned template (ADR-0040) with `pallets/template` replaced by `pallets/medmesh-ledger`.
+  Implements all seven on-ledger events as extrinsics (`register_study`, `request_transfer`,
+  `grant_access`, `complete_transfer`, `revoke_access`, `acknowledge_deletion`,
+  `merge_patients`) plus genesis/root-only `set_member`/`set_member_status` (ADR-0007/ADR-0031 --
+  never called by the MedMesh node itself). Every event carries its own embedded Ed25519
+  signature verified against the claimed org's registered public key (`Members` storage) --
+  independent of whichever account actually submits the extrinsic, matching ADR-0011's org-key
+  model. Enforces: study-must-exist before request/grant; `AccessGranted.in_response_to` must
+  reference a real request when present; `TransferCompleted`/`AccessRevoked` require an existing,
+  active grant; `TransferCompleted`/`PatientMerged` require a second, independently-verified
+  signature (dual-sign, ADR-0011/ADR-0027); `DeletionAcknowledged` requires a prior revocation and
+  must be acknowledged by that revocation's own consumer; global `operation_id` idempotency
+  (ADR-0004); `PatientMerged` requires both FPIDs to have a prior `StudyRegistered` and be
+  distinct. `medmesh-application`'s derivation fold (`ledger_derivation.rs`) now implements
+  `PatientMerged` for real too (was a `PatientMergeNotYetSupported` stub) so both sides of the
+  shared vectors file agree, per this task's own acceptance bar.
+- **Acceptance:** `ledger_invariants.vectors.json` extended with `federation_patient_id` on every
+  `StudyRegistered` case and four new `PatientMerged` cases (happy path, unknown alias, not
+  dual-signed, self-merge) -- **authored in this task**, per the deferred-until-T1 note. 24
+  pallet unit tests (`cargo test -p pallet-medmesh-ledger` from `app/ledger-node/`) cover all 16
+  vector-derived cases plus signature-specific cases (unknown member, suspended member, forged
+  signature) the abstract JSON vectors can't express. `cargo test -p medmesh-application` proves
+  the derivation fold agrees (16/16). Full node build verified via `docker build` against the
+  `paritytech/ci-unified` image (ADR-0040's proven path); `app/`'s own `./verify.sh` unaffected
+  (`ledger-node` is a separate workspace).
+- **Risk / notes:** one vector case ("wrong writer role") is reproduced as a documented,
+  deliberate substitution rather than a literal replay -- see `pallets/medmesh-ledger/src/
+  tests.rs`'s module doc comment: the abstract JSON validator has a declarative "writer" field
+  the pallet doesn't have (writer identity IS whichever org's real signature verifies), so
+  "custodian signs while claiming a different org's identity" is indistinguishable from
+  `InvalidSignature` here; the pallet is tested instead against its own natural
+  `WrongWriterRole` trigger (custodian self-dealing as its own consumer), which is the same
+  underlying `ledgerOwnership` rule. `PatientMerged`'s ADR-0045 refinements (read-time alias
+  resolution scope, simultaneous-cross-merge tie-break, evidence retention) are proposed, not
+  signed off, and are deliberately NOT implemented -- only ADR-0027's already-accepted basic
+  mechanics are. Weights are flat/unbenchmarked (reference implementation, not production
+  throughput-tuned); the validator and the application-side fold sharing one vectors file remains
+  the guard against divergence (resolves B1/B2, and now the v2 merge/FPID rules too).
 
 ### T2 — `LedgerPort` adapter: submit + await confirmation + query
 - **Precondition:** T1.
