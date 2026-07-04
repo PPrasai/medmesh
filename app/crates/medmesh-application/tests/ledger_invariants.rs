@@ -7,7 +7,7 @@ use std::path::PathBuf;
 use std::str::FromStr;
 
 use medmesh_application::{apply_event, fold_events, LedgerEventEntry};
-use medmesh_core::{LedgerWriter, OnLedgerEvent, OperationId};
+use medmesh_core::{FederationPatientId, LedgerWriter, OnLedgerEvent, OperationId};
 use serde_json::Value;
 
 fn repo_root() -> PathBuf {
@@ -32,12 +32,14 @@ fn load_vectors() -> Value {
 /// one case (`04_architecture.md` §5a: "a semi-formal harness").
 struct IdMap {
     operation_ids: HashMap<String, OperationId>,
+    patient_ids: HashMap<String, FederationPatientId>,
 }
 
 impl IdMap {
     fn new() -> Self {
         Self {
             operation_ids: HashMap::new(),
+            patient_ids: HashMap::new(),
         }
     }
 
@@ -47,6 +49,13 @@ impl IdMap {
             .entry(label.to_string())
             .or_insert_with(OperationId::new_v4)
     }
+
+    fn patient_id(&mut self, label: &str) -> FederationPatientId {
+        *self
+            .patient_ids
+            .entry(label.to_string())
+            .or_insert_with(FederationPatientId::new_v4)
+    }
 }
 
 fn parse_event(ids: &mut IdMap, raw: &Value) -> LedgerEventEntry {
@@ -54,7 +63,14 @@ fn parse_event(ids: &mut IdMap, raw: &Value) -> LedgerEventEntry {
         event_type: OnLedgerEvent::from_str(raw["event_type"].as_str().unwrap())
             .expect("known event_type"),
         operation_id: ids.operation_id(raw["operation_id"].as_str().unwrap()),
-        writer: LedgerWriter::from_str(raw["writer"].as_str().unwrap()).expect("known writer"),
+        // PatientMerged has no single required writer (ADR-0027) -- vectors for it omit
+        // "writer" entirely; the value is never checked in that case (`required_writer`
+        // returns `None`), so any default is fine.
+        writer: raw
+            .get("writer")
+            .and_then(Value::as_str)
+            .map(|w| LedgerWriter::from_str(w).expect("known writer"))
+            .unwrap_or(LedgerWriter::Custodian),
         in_response_to: raw
             .get("in_response_to")
             .and_then(Value::as_str)
@@ -68,6 +84,18 @@ fn parse_event(ids: &mut IdMap, raw: &Value) -> LedgerEventEntry {
             .and_then(Value::as_str)
             .map(|s| ids.operation_id(s)),
         dual_signed: raw.get("dual_signed").and_then(Value::as_bool),
+        federation_patient_id: raw
+            .get("federation_patient_id")
+            .and_then(Value::as_str)
+            .map(|s| ids.patient_id(s)),
+        alias_patient_id: raw
+            .get("alias_patient_id")
+            .and_then(Value::as_str)
+            .map(|s| ids.patient_id(s)),
+        canonical_patient_id: raw
+            .get("canonical_patient_id")
+            .and_then(Value::as_str)
+            .map(|s| ids.patient_id(s)),
     }
 }
 

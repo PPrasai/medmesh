@@ -6,9 +6,9 @@
 //!
 //! Tracks a single (study, consumer) relationship — every vector case does the same.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
-use medmesh_core::{GrantStatus, LedgerWriter, OnLedgerEvent, OperationId};
+use medmesh_core::{FederationPatientId, GrantStatus, LedgerWriter, OnLedgerEvent, OperationId};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum LedgerInvariantViolation {
@@ -28,8 +28,10 @@ pub enum LedgerInvariantViolation {
     DuplicateOperationId,
     #[error("wrong_writer_role")]
     WrongWriterRole,
-    #[error("patient_merge_not_yet_supported")]
-    PatientMergeNotYetSupported,
+    #[error("patient_not_known")]
+    PatientNotKnown,
+    #[error("cannot_merge_patient_with_itself")]
+    CannotMergePatientWithItself,
 }
 
 /// The event fields the fold needs, independent of any particular wire encoding — a case-by-
@@ -47,8 +49,16 @@ pub struct LedgerEventEntry {
     pub grant_operation_id: Option<OperationId>,
     /// `DeletionAcknowledged`'s reference to the `AccessRevoked` it acknowledges.
     pub revocation_operation_id: Option<OperationId>,
-    /// `TransferCompleted` only: was the receipt dual-signed (ADR-0008)?
+    /// `TransferCompleted`/`PatientMerged` only: was the receipt/counterparty dual-signed
+    /// (ADR-0008/ADR-0027)?
     pub dual_signed: Option<bool>,
+    /// `StudyRegistered` only: the FPID it registers (ADR-0023). Required by the schema, but
+    /// optional here since older/non-FPID vector cases omit it.
+    pub federation_patient_id: Option<FederationPatientId>,
+    /// `PatientMerged` only: the FPID being retired.
+    pub alias_patient_id: Option<FederationPatientId>,
+    /// `PatientMerged` only: the surviving FPID.
+    pub canonical_patient_id: Option<FederationPatientId>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -57,12 +67,17 @@ pub struct DerivedState {
     pub consumer_access: Option<GrantStatus>,
     pub deletion_acknowledged: bool,
     pub active_grant_count: usize,
+    /// Every FPID resolved through `patient_aliases` to its canonical value (ADR-0027). Basic
+    /// mechanics only -- ADR-0045 (proposed, awaiting sign-off) governs read-time resolution
+    /// scope, simultaneous-cross-merge tie-break, and evidence retention; not implemented here.
+    pub patient_aliases: HashMap<FederationPatientId, FederationPatientId>,
 
     requested_operation_ids: HashSet<OperationId>,
     active_grants: HashSet<OperationId>,
     revoked_grant_operation_ids: HashSet<OperationId>,
     revocation_event_ids: HashSet<OperationId>,
     seen_operation_ids: HashSet<OperationId>,
+    known_patients: HashSet<FederationPatientId>,
 }
 
 impl DerivedState {
@@ -73,8 +88,7 @@ impl DerivedState {
 
 /// The writer role every on-ledger event type requires (`05_protocol_and_ledger.md` §8/§20).
 /// `None` for `PatientMerged`: it's the one exception with no single required writer (either
-/// role may initiate; dual-signature is the check that applies instead, ADR-0027) — not yet
-/// implemented here (M7 T1's job).
+/// role may initiate; dual-signature is the check that applies instead, ADR-0027).
 fn required_writer(event_type: OnLedgerEvent) -> Option<LedgerWriter> {
     match event_type {
         OnLedgerEvent::StudyRegistered
@@ -107,6 +121,9 @@ pub fn apply_event(
     match event.event_type {
         OnLedgerEvent::StudyRegistered => {
             state.study_registered = true;
+            if let Some(fpid) = event.federation_patient_id {
+                state.known_patients.insert(fpid);
+            }
         }
         OnLedgerEvent::TransferRequested => {
             require_study_registered(state)?;
@@ -165,7 +182,23 @@ pub fn apply_event(
             state.deletion_acknowledged = true;
         }
         OnLedgerEvent::PatientMerged => {
-            return Err(LedgerInvariantViolation::PatientMergeNotYetSupported);
+            let alias = event
+                .alias_patient_id
+                .ok_or(LedgerInvariantViolation::PatientNotKnown)?;
+            let canonical = event
+                .canonical_patient_id
+                .ok_or(LedgerInvariantViolation::PatientNotKnown)?;
+            if alias == canonical {
+                return Err(LedgerInvariantViolation::CannotMergePatientWithItself);
+            }
+            if !state.known_patients.contains(&alias) || !state.known_patients.contains(&canonical)
+            {
+                return Err(LedgerInvariantViolation::PatientNotKnown);
+            }
+            if event.dual_signed != Some(true) {
+                return Err(LedgerInvariantViolation::MissingDualSignature);
+            }
+            state.patient_aliases.insert(alias, canonical);
         }
     }
 
