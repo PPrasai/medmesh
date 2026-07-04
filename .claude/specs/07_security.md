@@ -104,7 +104,9 @@ The REST admin/ops API can register studies and grant/revoke access, so:
   token per node (§4); it deliberately does not implement its own user/session model. The acting
   individual's identity is passed by the caller (`X-MedMesh-Acting-User`) and recorded only in
   the node's local `audit_log.acting_user` — never on-ledger, never treated as an authentication
-  credential.
+  credential. Actions with no direct human caller (PACS auto-discovery, an opted-in custodian's
+  emergency auto-release, a future scheduled sweep) use the `system:<component>` /
+  `remote:<org_id>[:<clinician_id>]` convention (ADR-0042) instead of a `NULL` acting_user.
 - **Governance narrowed, not weakened (ADR-0031):** admit/suspend/remove/key-rotation still
   happen only via the ledger (§3 is unchanged); the node's `MembershipPort` is now explicitly
   read-only, so no node or future Console code path can originate a governance action.

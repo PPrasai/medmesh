@@ -10,6 +10,36 @@ ledger spike). These decisions are binding on the specs, contracts, and plans in
 
 ---
 
+## 2026-07-04 — ADR-0042 — `acting_user` convention for non-human/remote-attributed triggers (refines ADR-0032)
+- Context: a Console-track design discovery pass (`CONSOLE_design.md` §10.14) noted that
+  `audit_log.acting_user` (ADR-0032) is defined for the direct-operator-call case
+  (`X-MedMesh-Acting-User`) but has no defined value for actions with no local human caller at
+  all: PACS auto-discovery registering a study, an opted-in custodian's emergency
+  auto-grant/auto-accept (ADR-0028), and any future scheduled job (e.g. a TTL-expiry sweep,
+  `06_study-transfer.md` T5). Leaving these `NULL` silently loses "why did this happen" exactly
+  where an auditor needs it most (AU-1).
+- Decision: two conventions for `audit_log.acting_user` beyond the direct-operator-call case:
+  1. **Pure system trigger, no external human origin** — `system:<component>`, e.g.
+     `system:pacs-discovery`, `system:emergency-auto-release`, `system:ttl-sweep`. `<component>`
+     names the subsystem that acted, not a person.
+  2. **System-triggered but with a known remote human origin** (e.g. an opted-in custodian's
+     emergency auto-release, where a consumer-side clinician did initiate the request even though
+     no local operator clicked anything) — `remote:<requesting_org_id>` at minimum, extended to
+     `remote:<requesting_org_id>:<clinician_identifier>` once the emergency-request P2P payload
+     carries a clinician-identifying field (it does not yet — no schema currently defines the
+     emergency pull's P2P payload shape; adding that field is deferred to the milestone that
+     specifies it for real, M6/M7/M8, not invented here). Until then, `remote:<requesting_org_id>`
+     is the honest minimum: it names which org's clinician acted, not a fabricated identity.
+- Why: an auditor reviewing an automated action (especially an emergency auto-release, the
+  highest-scrutiny path per ADR-0028) needs to distinguish "the system did this with no human
+  input" from "a human elsewhere triggered this automatically on our side" — collapsing both to
+  `NULL` or the same generic string erases that distinction. The `system:`/`remote:` prefixes are
+  free-form (no schema enum) matching ADR-0032's own "caller-supplied string" pattern -- this is a
+  documented vocabulary convention, not a new validated type.
+- Rules out: `NULL`/blank `acting_user` for any automated action; inventing a fabricated
+  per-clinician identity when only an org-level identity is actually known.
+- Status: accepted (refines ADR-0032)
+
 ## 2026-07-04 — ADR-0041 — National patient ID is modeled as (assigning_authority, value), not a scalar
 - Context: a Console-track design discovery pass (`CONSOLE_design.md` §10.10) flagged that
   `patients.national_patient_id` (a single `TEXT` column, the deterministic patient-match key

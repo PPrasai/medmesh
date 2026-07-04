@@ -155,7 +155,10 @@ CREATE TABLE audit_log (
   timestamp           TEXT NOT NULL,
   metadata_hash       TEXT,                       -- hash of details; NOT the details themselves
   ledger_reference    TEXT,                       -- block/extrinsic ref once committed; nullable
-  acting_user         TEXT                        -- caller-supplied user identity (ADR-0032, X-MedMesh-Acting-User); nullable, local only
+  acting_user         TEXT                        -- caller-supplied user identity (ADR-0032, X-MedMesh-Acting-User);
+                                                    -- nullable, local only. Non-human/remote triggers use the
+                                                    -- system:<component> / remote:<org_id>[:<clinician_id>]
+                                                    -- convention (ADR-0042) instead of leaving this NULL.
 );
 
 -- ── patients (LOCAL ONLY; may hold PHI) ───────────────────────────────────────
