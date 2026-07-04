@@ -159,14 +159,18 @@ CREATE TABLE audit_log (
 );
 
 -- ── patients (LOCAL ONLY; may hold PHI) ───────────────────────────────────────
--- FPID <-> local patient mapping (ADR-0023). national_patient_id is the deterministic match
--- key when present; this table NEVER leaves the org and is never exported to the ledger.
+-- FPID <-> local patient mapping (ADR-0023). national_id_* is the deterministic match key when
+-- present, modeled as (assigning_authority, value) per IHE XCPD -- a bare value collides across
+-- schemes/jurisdictions (ADR-0041). This table NEVER leaves the org and is never exported to
+-- the ledger.
 CREATE TABLE patients (
-  federation_patient_id TEXT PRIMARY KEY,         -- opaque FPID (also on ledger, StudyRegistered)
-  local_patient_id      TEXT NOT NULL,            -- the org's own MRN/patient id (PHI, local)
-  national_patient_id   TEXT,                     -- deterministic match key when present (PHI, local)
-  created_at            TEXT NOT NULL,
-  UNIQUE (local_patient_id)
+  federation_patient_id       TEXT PRIMARY KEY,   -- opaque FPID (also on ledger, StudyRegistered)
+  local_patient_id            TEXT NOT NULL,      -- the org's own MRN/patient id (PHI, local)
+  national_id_assigning_authority TEXT,           -- issuing scheme/jurisdiction (ADR-0041); PHI-adjacent, local
+  national_id_value           TEXT,               -- deterministic match key when present (PHI, local)
+  created_at                  TEXT NOT NULL,
+  UNIQUE (local_patient_id),
+  CHECK ((national_id_assigning_authority IS NULL) = (national_id_value IS NULL))
 );
 
 -- ── patient_aliases ────────────────────────────────────────────────────────────

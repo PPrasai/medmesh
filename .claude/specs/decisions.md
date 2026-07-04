@@ -10,6 +10,27 @@ ledger spike). These decisions are binding on the specs, contracts, and plans in
 
 ---
 
+## 2026-07-04 — ADR-0041 — National patient ID is modeled as (assigning_authority, value), not a scalar
+- Context: a Console-track design discovery pass (`CONSOLE_design.md` §10.10) flagged that
+  `patients.national_patient_id` (a single `TEXT` column, the deterministic patient-match key
+  when present, ADR-0023) cannot express which scheme/jurisdiction issued the value. Two
+  different assigning authorities (e.g. two countries, or a national vs. a regional/state
+  scheme) can validly reuse the same identifier value, so a bare scalar risks a false
+  deterministic match across schemes.
+- Decision: national ID is modeled as an `(assigning_authority, value)` pair everywhere it
+  appears — the local `patients` table and the P2P patient-matching payload (ADR-0041's sibling
+  contract addition) — mirroring IHE XCPD's identifier+assigning-authority pattern, an existing
+  real-world interoperability convention for exactly this cross-scheme collision problem. Both
+  fields are null together or set together (a national ID without a named scheme is not a valid
+  deterministic match key).
+- Why: this is a modeling correction, not new capability — matching an established
+  interoperability standard is safer than inventing an ad hoc single-string convention, and the
+  cost (one extra nullable column) is small relative to a wrong-patient-match risk from a
+  cross-scheme collision (see also the SAFETY items in `CONSOLE_design.md` §10.5).
+- Rules out: treating a bare national ID string as globally unique without a named scheme; any
+  deterministic match keyed on value alone.
+- Status: accepted
+
 ## 2026-07-04 — ADR-0040 — M7 ledger spike (ADR-0017) result: `polkadot-sdk-solochain-template` works, must be built via Docker not natively on Windows, interacted with via `@polkadot/api` over WS
 - Context: ADR-0017 required a throwaway spike proving a minimal pallet + `--dev` node + a
   submitted signed extrinsic + a subscribed-to resulting event, before writing any real ledger

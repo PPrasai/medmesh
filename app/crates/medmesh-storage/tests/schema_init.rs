@@ -129,8 +129,9 @@ async fn no_phi_columns_in_audit_log_or_studies() {
     }
 
     // patients/access_requests are LOCAL-ONLY and may hold PHI, but only through the
-    // documented columns (local_patient_id, national_patient_id, reason_for_access) -- never
-    // through a patient_name/birth_date/accession_number/report-shaped column.
+    // documented columns (local_patient_id, national_id_assigning_authority, national_id_value,
+    // reason_for_access -- ADR-0041) -- never through a patient_name/birth_date/
+    // accession_number/report-shaped column.
     let patients_columns = column_names(&pool, "patients").await;
     let access_requests_columns = column_names(&pool, "access_requests").await;
     for forbidden in FORBIDDEN {
