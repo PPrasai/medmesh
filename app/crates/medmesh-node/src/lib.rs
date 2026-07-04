@@ -2,7 +2,6 @@
 //! implementations into `medmesh-application` (04_architecture.md §3).
 
 mod identity;
-mod membership;
 
 use std::collections::HashSet;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
@@ -17,15 +16,13 @@ use libp2p::{Multiaddr, PeerId};
 use medmesh_config::{LogFormat, LogLevel, Networking, Observability, RawConfig};
 use medmesh_core::NodeId;
 use medmesh_ledger::SubstrateLedger;
-use medmesh_ports::{LedgerPort, TransportEvent};
+use medmesh_ports::{LedgerPort, MembershipPort, TransportEvent};
 use medmesh_transport::{
     run_node, Libp2pTransport, LifecycleContext, LocalIdentity, OutboundCommand,
 };
 use tokio::net::TcpListener;
 use tokio::sync::{broadcast, mpsc, Notify};
 use tokio::task::JoinHandle;
-
-use membership::ProvisionalMembership;
 
 /// How often the UC-9 background task polls the ledger's reachability and, once reachable,
 /// drains anything `pending_operations` queued while it was down.
@@ -100,9 +97,19 @@ pub async fn bootstrap(config: &RawConfig) -> anyhow::Result<BootedNode> {
         .await
         .context("timed out waiting for the libp2p swarm to start listening")?;
 
+    let org_signing_key = identity::load_org_signing_key(&config.node_identity)
+        .context("failed to materialize org signing key")?;
+    // Never blocks on the consortium chain being reachable right now (UC-9): a node must
+    // finish booting and keep serving local reads/writes even during a ledger outage. Writes
+    // route through `submit_or_queue`, which checks `is_available()` itself; membership checks
+    // (UC-5, ADR-0007) degrade to "not a member" rather than hang or panic.
+    let substrate_ledger =
+        SubstrateLedger::connect_in_background(config.ledger.ws_url.clone(), org_signing_key);
+    let ledger: Arc<dyn LedgerPort> = substrate_ledger.clone();
+    let membership: Arc<dyn MembershipPort> = substrate_ledger;
+
     let peer_cache: Arc<dyn medmesh_ports::PeerCachePort> =
         Arc::new(medmesh_storage::SqlitePeerCache::new(db.clone()));
-    let membership: Arc<dyn medmesh_ports::MembershipPort> = Arc::new(ProvisionalMembership);
     let (events_tx, _) = broadcast::channel::<TransportEvent>(64);
     let force_disconnect = Arc::new(Notify::new());
     let peers = Arc::new(AtomicU32::new(0));
@@ -130,13 +137,6 @@ pub async fn bootstrap(config: &RawConfig) -> anyhow::Result<BootedNode> {
         });
     }
 
-    let org_signing_key = identity::load_org_signing_key(&config.node_identity)
-        .context("failed to materialize org signing key")?;
-    // Never blocks on the consortium chain being reachable right now (UC-9): a node must
-    // finish booting and keep serving local reads/writes even during a ledger outage. Writes
-    // route through `submit_or_queue`, which checks `is_available()` itself.
-    let ledger: Arc<dyn LedgerPort> =
-        SubstrateLedger::connect_in_background(config.ledger.ws_url.clone(), org_signing_key);
     let outbox: Arc<dyn medmesh_ports::OutboxPort> =
         Arc::new(medmesh_storage::SqliteOutbox::new(db.clone()));
     let idempotency_store = Arc::new(medmesh_storage::SqliteIdempotencyStore::new(db.clone()));

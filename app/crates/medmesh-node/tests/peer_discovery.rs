@@ -2,10 +2,57 @@
 //! it as a connected peer via GET /health (peers >= 1); a node with empty bootstrap starts in
 //! LOCAL_ONLY." (The empty-bootstrap half is already covered by
 //! `health_endpoint_returns_200_with_valid_body` in `health_endpoint.rs`.)
+//!
+//! Membership is now ledger-derived (M8 T1, real `SubstrateLedger`-backed `MembershipPort`):
+//! a peer's org must be an Active member on the real chain before its handshake is accepted
+//! (ADR-0007, UC-5). So, like `register_study_on_real_ledger.rs`, this is gated on
+//! `MEDMESH_TEST_LEDGER_WS_URL` and seeds the shared org as an Active member first.
 
-use std::time::Duration;
-
+use ed25519_dalek::SigningKey;
 use serde_json::{json, Value};
+use subxt::dynamic::Value as ScaleValue;
+use subxt::{OnlineClient, SubstrateConfig};
+use subxt_signer::sr25519::dev;
+
+fn ledger_url() -> Option<String> {
+    std::env::var("MEDMESH_TEST_LEDGER_WS_URL").ok()
+}
+
+fn id16(u: uuid::Uuid) -> [u8; 16] {
+    *u.as_bytes()
+}
+
+/// Duplicated from `register_study_on_real_ledger.rs`/`substrate_integration.rs` (test binaries
+/// can't share code without a new test-utils crate, which isn't worth adding for one helper):
+/// registers `org_id`'s Ed25519 public key as an Active member via the Root-only `set_member`
+/// call.
+async fn seed_member(
+    client: &OnlineClient<SubstrateConfig>,
+    org_id: uuid::Uuid,
+    public_key: [u8; 32],
+) {
+    let alice = dev::alice();
+    let inner_call = ScaleValue::unnamed_variant(
+        "MedMeshLedger",
+        [ScaleValue::unnamed_variant(
+            "set_member",
+            [
+                ScaleValue::from_bytes(id16(org_id)),
+                ScaleValue::from_bytes(public_key),
+            ],
+        )],
+    );
+    let tx = subxt::dynamic::tx("Sudo", "sudo", vec![inner_call]);
+    let progress = client
+        .tx()
+        .sign_and_submit_then_watch_default(&tx, &alice)
+        .await
+        .expect("submit sudo(set_member)");
+    progress
+        .wait_for_finalized_success()
+        .await
+        .expect("sudo(set_member) finalized");
+}
 
 fn temp_sqlite_path(name: &str) -> String {
     let mut path = std::env::temp_dir();
@@ -21,11 +68,18 @@ fn temp_sqlite_path(name: &str) -> String {
     path.to_str().expect("temp path is valid UTF-8").to_string()
 }
 
-fn base_config(sqlite_path: &str, node_id: &str, key_env: &str, admin_token_env: &str) -> Value {
+fn base_config(
+    sqlite_path: &str,
+    node_id: &str,
+    org_id: &str,
+    key_env: &str,
+    admin_token_env: &str,
+    ws_url: &str,
+) -> Value {
     json!({
         "node_identity": {
             "node_id": node_id,
-            "organization_id": "00000000-0000-0000-0000-0000000000a1",
+            "organization_id": org_id,
             "node_private_key_source": { "env_var": key_env }
         },
         "networking": {
@@ -49,8 +103,8 @@ fn base_config(sqlite_path: &str, node_id: &str, key_env: &str, admin_token_env:
             "timeout_ms": 5000
         },
         "ledger": {
-            "rpc_url": "http://localhost:9933",
-            "ws_url": "ws://localhost:9944",
+            "rpc_url": "http://127.0.0.1:1",
+            "ws_url": ws_url,
             "poll_interval_ms": 1000,
             "max_retries": 5,
             "retry_backoff_ms": 500
@@ -97,7 +151,7 @@ fn base_config(sqlite_path: &str, node_id: &str, key_env: &str, admin_token_env:
 
 async fn wait_for_peers(local_addr: std::net::SocketAddr, want_at_least: u64) -> Value {
     let url = format!("http://{local_addr}/health");
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(30);
     loop {
         let response = reqwest::get(&url).await.expect("GET /health");
         let body: Value = response.json().await.expect("Health body should be JSON");
@@ -107,24 +161,48 @@ async fn wait_for_peers(local_addr: std::net::SocketAddr, want_at_least: u64) ->
         if tokio::time::Instant::now() >= deadline {
             panic!("timed out waiting for peers >= {want_at_least}, last body: {body}");
         }
-        tokio::time::sleep(Duration::from_millis(20)).await;
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
     }
 }
 
 #[tokio::test]
 async fn node_with_bootstrap_peer_reports_it_connected_via_health() {
-    std::env::set_var("MEDMESH_NODE_TEST_KEY_B", "22".repeat(32));
+    let Some(url) = ledger_url() else {
+        eprintln!("skipping: MEDMESH_TEST_LEDGER_WS_URL not set");
+        return;
+    };
+
+    let seed_b = "22".repeat(32);
+    let seed_a = "33".repeat(32);
+    std::env::set_var("MEDMESH_NODE_TEST_KEY_B", &seed_b);
     std::env::set_var("MEDMESH_NODE_TEST_ADMIN_TOKEN_B", "test-admin-token-b");
-    std::env::set_var("MEDMESH_NODE_TEST_KEY_A", "33".repeat(32));
+    std::env::set_var("MEDMESH_NODE_TEST_KEY_A", &seed_a);
     std::env::set_var("MEDMESH_NODE_TEST_ADMIN_TOKEN_A", "test-admin-token-a");
+
+    // A and B share one org: seeding that org as an Active member once (with either node's
+    // signing key -- membership only checks the org, not which key signed what) is enough to
+    // let both nodes' handshakes clear the membership gate.
+    let shared_org = uuid::Uuid::new_v4();
+    let mut seed_bytes = [0u8; 32];
+    for (i, byte) in seed_bytes.iter_mut().enumerate() {
+        *byte = u8::from_str_radix(&seed_b[i * 2..i * 2 + 2], 16).unwrap();
+    }
+    let signing_key = SigningKey::from_bytes(&seed_bytes);
+
+    let client = OnlineClient::<SubstrateConfig>::from_url(&url)
+        .await
+        .expect("connect to real ledger node");
+    seed_member(&client, shared_org, signing_key.verifying_key().to_bytes()).await;
 
     // Boot B first (no bootstrap peers of its own) so its real listen address is known.
     let sqlite_b = temp_sqlite_path("t4_b");
     let config_b = medmesh_config::validate_config(&base_config(
         &sqlite_b,
         "00000000-0000-0000-0000-000000000b01",
+        &shared_org.to_string(),
         "MEDMESH_NODE_TEST_KEY_B",
         "MEDMESH_NODE_TEST_ADMIN_TOKEN_B",
+        &url,
     ))
     .expect("config b must validate");
     let node_b = medmesh_node::bootstrap(&config_b)
@@ -138,8 +216,10 @@ async fn node_with_bootstrap_peer_reports_it_connected_via_health() {
     let mut config_a_json = base_config(
         &sqlite_a,
         "00000000-0000-0000-0000-000000000a02",
+        &shared_org.to_string(),
         "MEDMESH_NODE_TEST_KEY_A",
         "MEDMESH_NODE_TEST_ADMIN_TOKEN_A",
+        &url,
     );
     config_a_json["networking"]["bootstrap_peers"] = json!([bootstrap_addr]);
     let config_a = medmesh_config::validate_config(&config_a_json).expect("config a must validate");

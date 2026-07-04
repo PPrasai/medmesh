@@ -200,8 +200,8 @@ impl OutboxPort for MockOutbox {
     }
 }
 
-/// Every org is an active member — the same provisional stance `medmesh-node` takes until M7's
-/// ledger-derived cache lands (`medmesh-node::membership::ProvisionalMembership`).
+/// Every org is an active member — lets application-layer tests exercise workflows without a
+/// real ledger; `medmesh-node` wires the real ledger-derived `SubstrateLedger` (M7/M8 T1).
 #[derive(Default)]
 pub struct MockMembership;
 
