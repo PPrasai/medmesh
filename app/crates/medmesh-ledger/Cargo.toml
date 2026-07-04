@@ -11,3 +11,15 @@ workspace = true
 medmesh-core.workspace = true
 medmesh-ports.workspace = true
 async-trait.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+subxt.workspace = true
+subxt-signer.workspace = true
+parity-scale-codec.workspace = true
+ed25519-dalek.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
+chrono.workspace = true
+rand = "0.8"

@@ -3,7 +3,7 @@
 //! run against an in-memory mock (`04_application-workflows.md` T1).
 
 use async_trait::async_trait;
-use medmesh_core::{OnLedgerEventPayload, OperationId};
+use medmesh_core::{OnLedgerEventPayload, OperationId, PatientMergedPayload};
 
 #[derive(Debug, thiserror::Error)]
 pub enum LedgerError {
@@ -18,6 +18,11 @@ pub trait LedgerPort: Send + Sync {
     /// Submits `event` and blocks until it is confirmed (or rejected). A real adapter's
     /// "confirmation" is a block inclusion; the mock can confirm immediately.
     async fn submit(&self, event: OnLedgerEventPayload) -> Result<(), LedgerError>;
+
+    /// Submits a `PatientMerged` event (M7 T1, ADR-0027). Separate from `submit` because
+    /// `PatientMergedPayload` is patient-level, not study-level -- it doesn't extend
+    /// `LedgerEventBase`/`OnLedgerEventPayload` (see `event_payloads.rs`'s doc comment).
+    async fn submit_patient_merge(&self, event: PatientMergedPayload) -> Result<(), LedgerError>;
 
     /// Has `operation_id`'s event already been submitted (idempotency at the ledger,
     /// `ledger_invariants.vectors.json` "duplicate_operation_id")?

@@ -10,7 +10,8 @@ use std::sync::Mutex;
 
 use async_trait::async_trait;
 use medmesh_core::{
-    MessageId, NodeId, OnLedgerEventPayload, OperationId, OrganizationId, TransferId, WorkflowId,
+    MessageId, NodeId, OnLedgerEventPayload, OperationId, OrganizationId, PatientMergedPayload,
+    TransferId, WorkflowId,
 };
 
 use crate::idempotency::{IdempotencyError, IdempotencyStorePort};
@@ -31,6 +32,7 @@ use crate::workflow::{WorkflowInstance, WorkflowStoreError, WorkflowStorePort};
 #[derive(Default)]
 pub struct MockLedger {
     submitted: Mutex<HashMap<OperationId, OnLedgerEventPayload>>,
+    merges: Mutex<HashMap<OperationId, PatientMergedPayload>>,
     available: AtomicBool,
 }
 
@@ -38,6 +40,7 @@ impl MockLedger {
     pub fn new() -> Self {
         Self {
             submitted: Mutex::new(HashMap::new()),
+            merges: Mutex::new(HashMap::new()),
             available: AtomicBool::new(true),
         }
     }
@@ -48,6 +51,10 @@ impl MockLedger {
 
     pub fn submitted_events(&self) -> Vec<OnLedgerEventPayload> {
         self.submitted.lock().unwrap().values().cloned().collect()
+    }
+
+    pub fn submitted_merges(&self) -> Vec<PatientMergedPayload> {
+        self.merges.lock().unwrap().values().cloned().collect()
     }
 }
 
@@ -66,8 +73,21 @@ impl LedgerPort for MockLedger {
         Ok(())
     }
 
+    async fn submit_patient_merge(&self, event: PatientMergedPayload) -> Result<(), LedgerError> {
+        if !self.available.load(Ordering::SeqCst) {
+            return Err(LedgerError::Unavailable);
+        }
+        let mut merges = self.merges.lock().unwrap();
+        if merges.contains_key(&event.operation_id) {
+            return Err(LedgerError::Rejected("duplicate_operation_id".to_string()));
+        }
+        merges.insert(event.operation_id, event);
+        Ok(())
+    }
+
     async fn is_submitted(&self, operation_id: OperationId) -> bool {
         self.submitted.lock().unwrap().contains_key(&operation_id)
+            || self.merges.lock().unwrap().contains_key(&operation_id)
     }
 
     async fn is_available(&self) -> bool {

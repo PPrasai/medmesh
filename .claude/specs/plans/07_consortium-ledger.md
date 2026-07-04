@@ -81,16 +81,40 @@ add on-chain validation, sync, and ledger-derived membership.
   throughput-tuned); the validator and the application-side fold sharing one vectors file remains
   the guard against divergence (resolves B1/B2, and now the v2 merge/FPID rules too).
 
-### T2 — `LedgerPort` adapter: submit + await confirmation + query
+### T2 — `LedgerPort` adapter: submit + await confirmation + query  ✅ done
 - **Precondition:** T1.
-- **Change:** implement `medmesh-ledger`: submit signed events via RPC, await confirmation,
-  query ledger state. The adapter persists its sync cursor **only** via `LedgerSyncPort` →
-  storage (it never touches SQLite directly — `ledger→storage` is forbidden, `04_architecture.md`
-  §3).
-- **Acceptance:** integration test against a local `--dev` Substrate node: submit each event
-  type, confirm inclusion, reject an invalid event; assert `medmesh-ledger` has no `sqlx`/DB
-  dependency (dep-graph check from M1/T2 stays green).
-- **Risk / notes:** the cursor-via-port indirection is the review's "IMPORTANT FIX" — keep it.
+- **Change:** `SubstrateLedger` (`medmesh-ledger`) implements `LedgerPort` over `subxt`'s
+  **dynamic** API (deliberately not codegen'd against a fixed metadata snapshot -- the pallet is
+  this project's own, not a stable published chain). Every event is re-encoded and re-signed
+  from its own fields (never trusting a passed-in signature string except the dual-sign
+  counterpart, matching `medmesh-transfer::session`'s "never trust a passed-in value"
+  discipline) and submitted as a `MedMeshLedger` extrinsic; `is_submitted` queries the pallet's
+  `SeenOperationIds` storage directly; `is_available` probes `blocks().at_latest()`.
+  `LedgerPort` gained `submit_patient_merge(PatientMergedPayload)` as a method distinct from
+  `submit` (mirrors why `PatientMergedPayload` isn't an `OnLedgerEventPayload` variant -- it
+  isn't study-scoped); `MockLedger` updated to match.
+- **Acceptance:** two real integration tests (`medmesh-ledger/tests/substrate_integration.rs`,
+  gated on `MEDMESH_TEST_LEDGER_WS_URL` per the M5 Orthanc/DICOMweb pattern) against the T1
+  Docker-built node: a `StudyRegistered` round-trip (submit → `is_submitted` → duplicate
+  rejected) and the full request-first lifecycle (register → request → grant → dual-signed
+  complete) — both pass against a live chain, not a mock. `cargo test -p medmesh-node --test
+  dependency_graph` (the `medmesh-ledger -> medmesh-storage` forbidden edge) stays green; no
+  `sqlx` dependency was ever needed since `medmesh-ledger` has no cursor persistence logic yet
+  (that's T3).
+- **Risk / notes:** the cursor-via-port indirection is the review's "IMPORTANT FIX" — keep it,
+  lands in T3. One real, non-obvious subxt gotcha found and fixed: encoding a **nested** call
+  (e.g. `Sudo.sudo(MedMeshLedger.set_member(..))` used only in the test's membership setup, never
+  by the adapter itself per ADR-0031) requires `Value::unnamed_variant` at BOTH the pallet level
+  and the call level (`RuntimeCall` is a variant-of-variant: pallet variant wrapping a single
+  unnamed field that is itself the call variant) — a `named_composite` guess produced a
+  `WrongShape` client-side encoding error before ever reaching the chain. Direct (non-nested)
+  calls with `Value::from_bytes` for every `[u8; N]` fixed-array argument worked correctly on
+  the first attempt, isolated via a throwaway probe test before fixing the nested case (deleted
+  after use, not shipped). Fee-payer for every extrinsic is the well-known dev `//Alice` account
+  regardless of which org's event is being submitted -- a documented, reference-implementation
+  simplification (see `lib.rs`'s module doc comment); a production deployment would need a real
+  per-org or relayer fee-payment account, decoupled from the embedded org signature that does
+  the actual authorization.
 
 ### T3 — Ledger sync + deterministic reconciliation
 - **Precondition:** T2.

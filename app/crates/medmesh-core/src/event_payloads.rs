@@ -96,8 +96,9 @@ impl OnLedgerEventPayload {
 /// `LedgerEventBase`/join `OnLedgerEventPayload` — a merge is not scoped to one
 /// `federation_study_id`. `writer_org_id` is the merge initiator; `counterparty_org_id`/
 /// `counterparty_signature` is the confirming org's half of the dual signature
-/// (`events.schema.json#/$defs/PatientMerged`). Not yet wired into `LedgerPort::submit` — that
-/// lands with M7 T1, which implements `PatientMerged` ledger validation.
+/// (`events.schema.json#/$defs/PatientMerged`). Submitted via `LedgerPort::submit_patient_merge`
+/// (M7 T1/T2), a separate method from `submit` for the same reason it isn't an
+/// `OnLedgerEventPayload` variant.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PatientMergedPayload {
     pub operation_id: OperationId,

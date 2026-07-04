@@ -70,3 +70,4 @@ filetime = "0.2"
 # template `--dev` node. Not yet depended on by any crate -- medmesh-ledger's real adapter (M7 T2)
 # is the first consumer.
 subxt = "0.38"
+subxt-signer = { version = "0.38", features = ["sr25519"] }
