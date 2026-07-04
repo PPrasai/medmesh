@@ -65,3 +65,8 @@ tempfile = "3"
 tar = "0.4"
 sha2 = "0.10"
 filetime = "0.2"
+# Pinned per the M7 ledger spike (ADR-0017, findings recorded in ADR-0040): version proven to
+# submit a signed extrinsic and subscribe to its event against a real polkadot-sdk-solochain-
+# template `--dev` node. Not yet depended on by any crate -- medmesh-ledger's real adapter (M7 T2)
+# is the first consumer.
+subxt = "0.38"

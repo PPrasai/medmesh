@@ -21,14 +21,22 @@ add on-chain validation, sync, and ledger-derived membership.
 
 ## Tasks
 
-### T0 — De-risking spike (throwaway; precedes the build lane)
+### T0 — De-risking spike (throwaway; precedes the build lane)  ✅ done
 - **Precondition:** M6 complete.
 - **Change:** in `.claude/spikes/`, stand up a minimal pallet + `--dev` node; submit one signed
   extrinsic; subscribe to its event over WS. Not merged, not in `app/`.
 - **Acceptance:** the spike round-trips one extrinsic→event locally; the working
   Substrate/Polkadot-SDK + subxt (or equivalent) versions are recorded in `decisions.md` and
   pinned in `app/Cargo.toml` before T1 begins.
-- **Risk / notes:** spike code is discarded; only the recorded version set + API shape survive.
+- **Result (ADR-0040):** `polkadot-sdk-solochain-template` @ commit `2610f22b838f65bfeec9791ede
+  17827b74e1ac50` does not build natively on Windows (`tikv-jemalloc-sys`'s autoconf/mingw script
+  breaks on the space in `C:/Program Files`) — built via the template's own Dockerfile instead
+  (matches the already-decided containerized deployment model). Submitted `template.doSomething`
+  signed by the `//Alice` dev account via `@polkadot/api` over WS, saw it finalized, and received
+  the resulting `template.SomethingStored` event on the same subscription. `subxt = "0.38"`
+  pinned in `app/Cargo.toml` as the Rust-native equivalent for T2's real adapter.
+- **Risk / notes:** spike code discarded (`.claude/spikes/substrate-probe*`, gitignored); only
+  the recorded version set + API shape survive, per plan.
 
 ### T1 — Substrate runtime: events, ownership, validation invariants
 - **Precondition:** T0 finding recorded and versions pinned.
