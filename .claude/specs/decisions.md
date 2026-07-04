@@ -10,6 +10,59 @@ ledger spike). These decisions are binding on the specs, contracts, and plans in
 
 ---
 
+## 2026-07-04 — ADR-0040 — M7 ledger spike (ADR-0017) result: `polkadot-sdk-solochain-template` works, must be built via Docker not natively on Windows, interacted with via `@polkadot/api` over WS
+- Context: ADR-0017 required a throwaway spike proving a minimal pallet + `--dev` node + a
+  submitted signed extrinsic + a subscribed-to resulting event, before writing any real ledger
+  adapter/contract code. Spiked in `.claude/spikes/substrate-probe/` (gitignored, discarded after
+  this entry per the spike-lane rule).
+- What was tried and failed natively on Windows (dev machine, not a target deployment platform):
+  `cargo build -p solochain-template-node` directly first hit a missing `protoc` (fixed via
+  `winget install Google.Protobuf` + `PROTOC` env var), then failed again on `tikv-jemalloc-sys`'s
+  build script: it invokes an autoconf/`mingw32-make` build through Git Bash's `sh.exe`, which
+  breaks on the space in `C:/Program Files/Git` (`cd: null directory`, exit 127). This is a
+  toolchain incompatibility, not a quick fix — abandoned rather than chased further.
+- What worked: the template repo's own `Dockerfile` (builder stage `FROM
+  docker.io/paritytech/ci-unified:latest`, which ships a correct pinned Rust + `protoc` + the
+  `wasm32-unknown-unknown` target already) built `solochain-template-node` cleanly with a plain
+  `docker build`. This matches the production deployment model already decided in
+  `03_runtime.md` (containerized, not a native Windows binary), so the real M7 adapter should
+  target the same Docker-built node from day one rather than assuming a native build path exists.
+- Repo/commit pinned for reproducibility: `github.com/paritytech/polkadot-sdk-solochain-template`,
+  commit `2610f22b838f65bfeec9791ede17827b74e1ac50` (`master` branch — the `stable2512`-named
+  branch doesn't exist as such; the actual name is `update-template/stable2512`, master was used
+  instead as the simpler, actively-maintained default). Key transitive versions from that
+  commit's `Cargo.lock`: `sc-service 0.50.0`, `sp-core 36.1.0`.
+- Interaction shape that worked: `docker run -p 9944:9944 -p 9933:9933 <image> --dev
+  --rpc-external --rpc-cors=all --rpc-methods=unsafe` serves unified JSON-RPC/WS on `:9944` (the
+  legacy HTTP-only `:9933` port did not respond in this version — WS is the real interface, not
+  HTTP). Raw `curl` JSON-RPC is impractical for submitting a signed extrinsic (correct SCALE
+  encoding of call + era + nonce + a real signature is needed); the practical client is
+  `@polkadot/api` (npm, `^16.5.6`) over `ws://host:9944`, using `Keyring({type:'sr25519'})
+  .addFromUri('//Alice')` for the well-known dev account. `api.tx.<pallet>.<call>(...)
+  .signAndSend(...)` plus `api.query.system.events(...)` proved the full round trip: submitted
+  `template.doSomething(424242)` signed by Alice, saw it included then finalized, and received
+  the resulting `template.SomethingStored { something, who }` event over the same WS
+  subscription (plus an independent direct `api.query.template.something()` storage read
+  confirming the value) — all against a real, locally-run `--dev` chain.
+- Pallet-to-API name mapping confirmed: a pallet bound in the runtime as `pub type Template =
+  pallet_template` (via `#[runtime::pallet_index(N)]`) is addressed as camelCase `template` in
+  the JS API (`api.tx.template.*`, `api.query.template.*`, `api.events.template.*`) — useful for
+  predicting the real ledger pallet's future API surface once M7 defines it for real.
+- Decision: M7's real ledger adapter work proceeds on this proven foundation — Docker-built node
+  (never a native Windows build target), `@polkadot/api`-style WS client shape for
+  `medmesh-ledger`'s real `LedgerPort` adapter (Rust equivalent: `subxt`, already present as a
+  transitive dependency in this template's own `Cargo.lock`, is the natural Rust-native
+  counterpart to reach for instead of hand-rolled JSON-RPC). The custom `PatientMerged`/FPID
+  pallet fields (ADR-0022–0034) still need to be designed and built for real — this spike only
+  proves the harness (build, run, submit, subscribe) works, using the template's pre-existing
+  example pallet, not MedMesh's actual ledger schema.
+- Rules out: assuming a native Windows Substrate build is a supported dev workflow on this
+  machine; using raw curl/JSON-RPC as the extrinsic-submission mechanism for the real adapter.
+- Status: accepted; spike code discarded (`.claude/spikes/substrate-probe/`,
+  `.claude/spikes/substrate-probe-client/` — both gitignored, never committed).
+
+---
+
 ## 2026-07-04 — ADR-0039 — Peer reachability across servers is an accepted v1 boundary (static dialable multiaddrs); relay/hole-punching is future work
 - Context: Peer transport is real libp2p Noise (mutually authenticated, encrypted), but
   `bootstrap_peers` is a static list of **directly-dialable** multiaddrs — there is no relay,
