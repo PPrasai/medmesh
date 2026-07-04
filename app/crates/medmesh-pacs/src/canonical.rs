@@ -57,6 +57,27 @@ pub fn sop_instance_uid(path: &Path) -> Result<String, PacsError> {
     Ok(value.trim_end_matches(['\0', ' ']).to_string())
 }
 
+/// Reads the `StudyInstanceUID` of one DICOM Part-10 file (same NUL/space trimming as
+/// [`sop_instance_uid`]). Used by the DICOMweb backend, whose natural study identifier *is* the
+/// `StudyInstanceUID` (QIDO/WADO/STOW all address studies by it) rather than an opaque id.
+pub fn study_instance_uid(path: &Path) -> Result<String, PacsError> {
+    let obj = dicom_object::open_file(path)
+        .map_err(|e| PacsError::Failed(format!("open DICOM file {}: {e}", path.display())))?;
+    let element = obj.element(tags::STUDY_INSTANCE_UID).map_err(|e| {
+        PacsError::Failed(format!(
+            "missing StudyInstanceUID in {}: {e}",
+            path.display()
+        ))
+    })?;
+    let value = element.to_str().map_err(|e| {
+        PacsError::Failed(format!(
+            "StudyInstanceUID not a string in {}: {e}",
+            path.display()
+        ))
+    })?;
+    Ok(value.trim_end_matches(['\0', ' ']).to_string())
+}
+
 fn append_entry<W: std::io::Write>(
     builder: &mut Builder<W>,
     sop_uid: &str,
