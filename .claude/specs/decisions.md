@@ -10,48 +10,50 @@ ledger spike). These decisions are binding on the specs, contracts, and plans in
 
 ---
 
-## 2026-07-04 — ADR-0039 — Node-to-node reachability across separate servers requires directly-routable bootstrap addresses; no relay/NAT-traversal in v1
-- Context: A review of cross-entity communication (console/admin API, PACS, peer transport)
-  flagged that `bootstrap_peers` (`config.schema.json`) is a static list of multiaddrs that must
-  already be dialable — there is no libp2p relay-v2, AutoNAT, or hole-punching in
-  `medmesh-transport`. Two nodes on genuinely separate servers (different networks, behind NAT)
-  will not discover or connect to each other without operator-level network setup.
-- Decision: v1 (this reference implementation) requires that `bootstrap_peers` addresses be
-  directly routable — a public IP+open port, or a VPN/private link between the participating
-  orgs. No relay/AutoNAT/hole-punching is built. This is recorded as an explicit boundary (same
-  pattern as the out-of-scope list in `07_security.md` §1), not a silent gap.
-- Why: building libp2p relay-v2 + AutoNAT is a substantial, separate scope addition (its own
-  spike + plan), and nothing in `01_use_cases.md` currently requires NAT traversal — the
-  documented two-node dev/CI topology and the assumed production topology (each org's node
-  reachable at a known address within the consortium's network) don't need it. Consistent with
-  CLAUDE.md §1.5 (smallest correct step) and §1a (no speculative infra).
-- Rules out: any current claim that MedMesh nodes "just work" across arbitrary NATed servers
-  without operator-provided routable addresses or a VPN. If real-world deployments need this,
-  it needs its own ADR + plan (relay/AutoNAT is not a small addition).
+## 2026-07-04 — ADR-0039 — Peer reachability across servers is an accepted v1 boundary (static dialable multiaddrs); relay/hole-punching is future work
+- Context: Peer transport is real libp2p Noise (mutually authenticated, encrypted), but
+  `bootstrap_peers` is a static list of **directly-dialable** multiaddrs — there is no relay,
+  DCUtR hole-punching, or rendezvous/discovery. Two nodes on different servers connect only if
+  mutually routable (public IP + open port, or a private link). No decision recorded whether that
+  is acceptable for v1.
+- Decision: v1 **accepts static, directly-dialable multiaddrs** as the peer-reachability model.
+  NAT traversal is the operator's responsibility — a routable public endpoint, or a private
+  link / VPN / WireGuard overlay between the orgs' nodes. MedMesh ships **no** relay,
+  hole-punching, or rendezvous in v1. libp2p circuit-relay-v2 + DCUtR (and/or a rendezvous point)
+  is the named upgrade path, deferred as future work.
+- Why: relay/hole-punching is significant surface and operational complexity for a reference
+  implementation whose security story (Noise mutual auth) does not depend on it; making the
+  boundary explicit stops it being a silent assumption and stops anyone building it
+  speculatively.
+- Rules out: implementing relay/hole-punching/rendezvous in v1; assuming automatic cross-NAT
+  peer connectivity without operator-provided routability.
 - Status: accepted
 
-## 2026-07-04 — ADR-0038 — Admin API TLS termination is a reverse proxy in front of the node (M8), not in-process rustls; documented as a known gap until then
-- Context: The same cross-entity communication review found that `security.tls_enabled` /
-  `certificate_path` / `private_key_path` (`config.schema.json`) are schema fields only — the
-  actual admin API server (`medmesh-node::run`) does a plain `TcpListener::bind` +
-  `axum::serve`, with no TLS termination wired in. `07_security.md` §4 and `03_runtime.md`
-  already state the intended production shape ("Admin API behind TLS via a reverse proxy") but
-  that reverse-proxy compose service has not been built (M8/dockerization hasn't started).
-- Decision: Keep the node's admin API plain-HTTP internally; TLS termination for any exposure
-  beyond loopback is the reverse proxy's job (nginx/caddy service added to
-  `docker-compose.prod.yml` in M8), not `medmesh-node` itself. Until M8 lands, non-loopback
-  exposure of the admin API without an operator-supplied reverse proxy is an explicit, named gap
-  — not silently assumed safe.
-- Why: matches the runtime split already decided in `03_runtime.md` (secrets/TLS externalized to
-  the deployment layer, not baked into the Rust binary) and avoids duplicating TLS cert
-  management logic inside `medmesh-node` when the proxy layer already owns it in prod. Simpler
-  than adding `rustls`/`axum-server` cert-reload machinery to the node for a case the compose
-  topology already covers.
-- Rules out: treating `security.tls_enabled` as if it currently does something at runtime — it
-  is validated by the config schema (`allOf` requiring cert/key paths when true) but has no
-  runtime effect yet; wiring it through (or removing it in favor of the proxy-only story) is
-  M8 T-whatever adds the reverse proxy.
-- Status: accepted
+## 2026-07-04 — ADR-0038 — Admin API TLS/mTLS is terminated by an edge reverse proxy, not in-process; `tls_enabled` fails fast until it exists (refines ADR-0012)
+- Context: `config.schema.json`'s `security.tls_enabled` / `certificate_path` are validated
+  fields, but the node server does a plain `TcpListener::bind` + `axum::serve`
+  (`medmesh-node/src/lib.rs`) with no in-process TLS. So `tls_enabled=true` is **silently
+  ignored** — the node serves plaintext while claiming TLS, a silent security downgrade.
+  ADR-0012 said "exposing beyond loopback requires TLS" but never pinned *who terminates* it.
+  The future Console (ADR-0022), reaching the admin API from a different server, needs mutual
+  TLS (client-cert auth), not just server TLS.
+- Decision: TLS for the admin API — and, for the Console, **mTLS / client-cert auth** — is
+  terminated by a **reverse proxy co-located with the node** (sidecar; proxy→node hop stays
+  plain-HTTP over loopback/overlay). The node process never terminates TLS itself. The config
+  fields are redefined to mean "a fronting proxy terminates TLS," not "the node does it
+  in-process." **Until the proxy is built (M8), the node MUST fail fast at startup** if
+  `tls_enabled=true` (or `certificate_path` is set) — refusing to start with a clear message
+  rather than serving plaintext under a TLS claim. The proxy service is added to **both**
+  compose files (§5c parity): self-signed/dev certs locally, real certs + client-cert
+  verification in prod.
+- Why: client-cert mTLS, rotation, and revocation are robust in nginx/caddy/envoy and
+  security-critical if hand-rolled in axum; keeping termination out of the node matches
+  ADR-0011's scoping (the node is not a TLS server) and `03_runtime.md`'s existing reverse-proxy
+  intent. A fail-fast guard converts a silent plaintext downgrade into a loud refusal **now**,
+  without pulling M8's proxy build forward.
+- Rules out: in-process TLS termination in `medmesh-node`; accepting `tls_enabled=true` while
+  serving plaintext; a prod-only proxy that breaks the two-compose parity rule.
+- Status: accepted (refines ADR-0012)
 
 ## 2026-07-04 — ADR-0037 — `Libp2pTransport`'s generic send/subscribe bridge stays deferred to M8 T1; M6 proves the transfer protocol with a direct two-swarm harness
 - Context: Starting M6 (streaming transfer), inspection of `medmesh-transport` found that
