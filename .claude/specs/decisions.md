@@ -10,6 +10,195 @@ ledger spike). These decisions are binding on the specs, contracts, and plans in
 
 ---
 
+## 2026-07-04 — ADR-0049 — PROPOSED: Clock authority for TTLs (accept / emergency / grant)
+- Context: `sharing.push_accept_ttl_ms`, `sharing.emergency_access_ttl_ms`, and
+  `sharing.grant_ttl_ms` all gate time-boxed access, but expiry is evaluated across two
+  independently-clocked orgs' nodes (issuer and holder) with no stated authority or skew
+  handling (`CONSOLE_design.md` §10.13).
+- Proposed decision (recommend Option A, **awaiting sign-off**):
+  - **Option A (recommended):** the **issuing node's clock is authoritative** — `expires_at` is
+    already stored as an absolute UTC timestamp at issuance; every node evaluates expiry against
+    its own local clock compared to that timestamp (no sync protocol; NTP hygiene is an
+    operational assumption, not protocol-enforced). A bounded grace window (e.g. min(5 minutes,
+    5% of TTL)) is applied before an EXPIRED decision triggers a *destructive* action
+    (auto-revoke), to absorb ordinary drift.
+  - **Option B:** require NTP-synchronized clocks, no protocol-level grace window — simpler, but
+    a misconfigured node's skew silently causes early/late auto-revokes with no defense.
+  - **Option C:** derive TTL expiry from ledger block height/time instead of wall-clock — removes
+    skew entirely, but the push accept-gate and emergency TTLs are explicitly *local, pre-ledger*
+    decisions (ADR-0025), so this would require re-architecting the accept-gate around the ledger.
+- Why A: no new protocol machinery, matches how `expires_at` is already stored, and a bounded
+  grace window is a well-understood mitigation for ordinary clock drift.
+- Status: **proposed — awaiting sign-off.** Do not implement (no grace window, no skew handling)
+  until an option is chosen.
+
+## 2026-07-04 — ADR-0048 — PROPOSED: Non-deterministic patient-match safeguards [SAFETY]
+- Context: UC-15's non-deterministic match path (no national ID; operator confirms from
+  demographics) is the system's worst-failure-mode path — a wrong match releases the **wrong
+  patient's** imaging to another org (`CONSOLE_design.md` §10.5). ADR-0023 requires the recipient
+  operator to confirm, but nothing beyond a single confirmation is mandated or enforced at the
+  node level.
+- Proposed decision (recommend Option A, **awaiting sign-off**):
+  - **Option A (recommended):** for a match with **no `national_id` present** in the matching
+    payload specifically, the node **requires a second, distinct acting-user identity** from the
+    one that performed the match confirmation before the grant-issuing call succeeds (two-person
+    review, enforced in the admin API, not just a Console UI convention), and flags the resulting
+    `access_grants`/`audit_log` row as a non-deterministic-match grant so an auditor can find
+    every one without cross-referencing (AU-5). Deterministic (national-ID-present) matches are
+    unaffected.
+  - **Option B:** node enforces nothing extra; two-person review is Console-UI-only policy — an
+    operator could bypass it entirely via direct API/curl access.
+  - **Option C:** require two-person review for **all** grants regardless of match determinism —
+    simplest rule, but adds friction to the common, already-safe deterministic case for no gain.
+- Why A: targets the safeguard at the actual risk, and enforcing it in the node (not only a
+  future Console) means the protection holds even against direct API access.
+- Status: **proposed — awaiting sign-off** [SAFETY]. Do not implement (no two-person-review gate,
+  no schema flag) until signed off — highest-priority item in this batch given the failure mode.
+
+## 2026-07-04 — ADR-0047 — PROPOSED: Emergency precedence + safety posture [SAFETY]
+- Context: three related gaps (`CONSOLE_design.md` §10.5/§10.7): (i) a later **normal** grant for
+  the same study should supersede an emergency time-box so an actively-used study isn't yanked;
+  (ii) an emergency-TTL auto-revoke that hard-deletes from PACS mid-episode is clinically
+  dangerous; (iii) escalation is undefined for an URGENT request with no operator online, and for
+  an overdue mandatory post-hoc review (ADR-0028 requires the review but not what happens if it's
+  skipped).
+- Proposed decision (**awaiting sign-off**):
+  1. **Precedence:** a normal `AccessGranted` for the same `(federation_study_id,
+     consumer_org_id)` pair issued after an emergency grant supersedes its TTL — the emergency
+     auto-revoke sweep skips any grant with a later non-emergency `AccessGranted` on that pair.
+  2. **Safety posture:** emergency TTL expiry does **not** auto-delete from PACS. It flags the
+     grant for custodian-operator review (a local queue item, not a ledger event); the operator
+     decides revoke-and-delete vs. extend. Trades guaranteed automatic cleanup for never yanking
+     a study mid-episode without a human looking at it.
+  3. **Escalation:** a bounded re-notification/escalation for URGENT requests with no operator
+     action within a configurable window, rather than blocking care indefinitely with no signal;
+     an overdue post-hoc review escalates to **blocking further auto-release** for that custodian
+     until cleared (a safety circuit-breaker), rather than continuing to auto-release indefinitely.
+- Why: all three share one principle — a time-boxed automated safety mechanism should degrade to
+  "ask a human" rather than "silently do something clinically risky" when its assumptions (short
+  access windows, prompt operator attention) don't hold.
+- Status: **proposed — awaiting sign-off** [SAFETY]. Do not implement (no precedence logic, no
+  flag-for-review state, no escalation) until signed off — this changes ADR-0028's auto-revoke
+  behavior, a safety-relevant decision.
+
+## 2026-07-04 — ADR-0046 — PROPOSED: Emergency national-ID-seeded discovery (not covered by ADR-0026)
+- Context: ADR-0026 covers FPID-seeded chain discovery. The break-glass path where the receiving
+  org holds **only a national ID** (no FPID, no prior relationship) isn't covered by any existing
+  ADR, and there must never be a ledger-queryable national-ID index — `CONSOLE_design.md` §5 gives
+  a detailed, credible rejection of even a hashed/self-encrypted national-ID-on-ledger scheme as a
+  brute-forceable oracle over a low-entropy identifier space (~10⁹ space, seconds on a GPU) that
+  also functions as a single-guess confirmation oracle.
+- Proposed decision (recommend `CONSOLE_design.md` §5's proposal, **awaiting sign-off**): an
+  emergency pull seeded by national ID only is a **bounded, operator-selected P2P fan-out** — the
+  initiating clinician/operator picks specific candidate custodian orgs (never the full
+  consortium, never the ledger); the national ID travels P2P to each. Each recipient resolves it
+  against its **local** `patients` table only (`national_id_assigning_authority` +
+  `national_id_value`, ADR-0041) and auto-releases only if opted into
+  `sharing.emergency_auto_release`, else queues URGENT (ADR-0028 semantics). Non-transitive,
+  partial-fulfillment, same flat-fan-out shape as ADR-0026. Any global national-ID→custodians
+  lookup (hashed-ID-on-ledger or otherwise) is rejected outright, not merely deferred — if ever
+  required, it needs a wholly separate subsystem (an Oblivious PRF/blind-index service with its
+  own trust anchor) and its own ADR.
+- Why: the only design that puts nothing national-ID-derived on the shared, fully-replicated
+  ledger, while still enabling break-glass discovery when the requester has a real candidate-org
+  lead. Accepts strictly less automatic discovery than a directory service in exchange for not
+  creating a de-anonymization oracle.
+- Rules out (already, not merely proposed — rejected per `CONSOLE_design.md` §5's own analysis):
+  `H(national_id)` or symmetric self-encryption on the ledger; any global/automatic national-ID
+  resolution without an operator naming candidate orgs.
+- Status: **proposed — awaiting sign-off.** The fan-out shape is a strong recommendation
+  (`CONSOLE_design.md` already did the hard analysis), but still needs sign-off before UC-18/M6/M7
+  build against it — it affects the emergency P2P payload contract and config surface.
+
+## 2026-07-04 — ADR-0045 — PROPOSED: Merge alias-resolution scope, simultaneous cross-merge, and evidence retention (M7)
+- Context: ADR-0027 defines a single pairwise merge's mechanics but not: (1) alias-resolution
+  **scope** — does every existing studies/grants/requests/consent-withdrawal reference under the
+  alias FPID need to resolve to canonical, and where; (2) **simultaneous cross-merge** — both orgs
+  independently send `RequestMerge` for the same pair at once, risking two conflicting
+  `PatientMerged` commits; (3) **merge-evidence retention after REJECT** — PHI evidence was
+  already shared P2P for a merge that didn't happen (`CONSOLE_design.md` §10.6).
+- Proposed decision (**awaiting sign-off**):
+  1. Alias resolution is **read-time**, not a rewrite: every local FPID-keyed lookup checks
+     `patient_aliases` first and substitutes canonical transparently. No historical row is
+     rewritten (ledger events are immutable anyway).
+  2. Simultaneous cross-merge: deterministic tie-break by **lexicographically-smaller org_id**
+     wins; the other side's `RequestMerge` is treated as an implicit `AcceptMerge` of the winning
+     proposal instead of a separate conflicting one, collapsing to exactly one `PatientMerged`.
+     (Org-id ordering is preferred over operation_id/arrival-order comparison, which isn't
+     deterministic across two independently-clocked, independently-networked nodes.)
+  3. Evidence retention after REJECT: a bounded local retention window (order of magnitude of
+     `sharing.push_accept_ttl_ms`, or a new dedicated config field), after which the rejecting org
+     purges the received PHI evidence.
+- Why: (1) avoids rewriting immutable history; (2) needs no coordination protocol and is
+  independently reproducible by both sides; (3) bounds a PHI-retention risk ADR-0027 didn't
+  originally address (it only covered retention during active negotiation).
+- Status: **proposed — awaiting sign-off.** No code (read-time resolution, tie-break, purge job)
+  until signed off. M7 scope (`PatientMerged` is M7 T1) — must be decided before M7 T1's
+  `PatientMerged` validation invariants are authored, not before M7 starts.
+
+## 2026-07-04 — ADR-0044 — PROPOSED: Study mutability/versioning across registration and successive transfers [HIGH IMPACT]
+- Context: `StudyRegistered` commits once at registration (ADR-0002), but the underlying Orthanc
+  study can gain series afterward; ADR-0008's integrity hash is computed **at transfer time**, so
+  two transfers of the same `federation_study_id` can legitimately produce different hashes if
+  content changed between them. Nothing today says whether that's expected, whether
+  `federation_study_id` must be re-minted for materially different content, or how a consumer
+  should interpret "the study I already have" vs. "the study as it exists now"
+  (`CONSOLE_design.md` §10.9).
+- Proposed decision (recommend Option A, **awaiting sign-off — HIGH IMPACT**):
+  - **Option A (recommended):** `federation_study_id` is **stable across content changes** — it
+    identifies the study (the registration record), not a content snapshot. Each transfer's
+    integrity hash is scoped to that transfer only (already true) and is **never** compared across
+    transfers of the same `federation_study_id` for equality — "latest at transfer time" is the
+    documented semantic. A consumer receiving a later transfer for an already-held
+    `federation_study_id` treats it as a content **refresh** of the same managed study. Zero new
+    on-ledger events or schema fields — a clarification of existing semantics.
+  - **Option B:** any content change requires re-registering under a **new**
+    `federation_study_id`, superseding the old one — more auditable per-snapshot, but multiplies
+    FPID/study bookkeeping for routine addenda and breaks UC-1/UC-4's model of
+    `federation_study_id` as the grant-keying identity (would need re-granting after every
+    content change).
+  - **Option C:** `StudyRegistered` gains an explicit version/revision counter, each content
+    change committing a new lightweight on-ledger event — most explicit, but adds ledger write
+    volume for routine PACS churn nobody has asked to track consortium-wide.
+- Why A: matches how imaging actually evolves (addenda are common, not exceptional) and needs no
+  new mechanism — it's a documentation decision. B/C are real alternatives if point-in-time
+  content auditability ever becomes a stated requirement; it isn't one today.
+- Rules out (if A is chosen): comparing integrity hashes **across** different transfers of the
+  same `federation_study_id` as a consistency check — they are expected to legitimately differ.
+- Status: **proposed — awaiting sign-off** [HIGH IMPACT]. Flagged high-impact because it affects
+  `StudyRegistered`'s semantics and every integrity/transfer test's implicit assumptions — resolve
+  before M7/M8 write any test assuming hash stability across transfers.
+
+## 2026-07-04 — ADR-0043 — PROPOSED: Grant lifecycle split — REVOKED_UNACKED distinct from DELETED (refines UC-4/ADR-0002)
+- Context: the documented lifecycle is ACTIVE → REVOKED → DELETED (`DeletionAcknowledged` closes
+  the loop, UC-4), but the ack depends on the consumer's node actually sending it — if it never
+  arrives (consumer offline/lost/stuck), the grant stays REVOKED forever, indistinguishable from
+  "just revoked, ack imminent" (`CONSOLE_design.md` §10.3/§10.5/§10.8). Separately, this review
+  found `access_grants.status`'s CHECK constraint (`db_schema.sql`) currently allows only
+  `('ACTIVE','REVOKED','EXPIRED')` — it has **no** `GRANTED` or `DELETED` at all, even though the
+  pure state machine (`CustodianAccessState`) has both. Whatever is decided here should also
+  settle whether `access_grants` tracks the full 5-state FSM or an intentionally narrower subset.
+- Proposed decision (recommend Option A, **awaiting sign-off**):
+  - **Option A (recommended):** split REVOKED into `REVOKED_UNACKED` (revoke issued, no ack yet —
+    the common, expected-transient case) and `DELETED` (ack received — terminal). Requires adding
+    `GRANTED`/`REVOKED_UNACKED`/`DELETED` to `access_grants.status`'s CHECK constraint (closing
+    the separately-found gap) and renaming `access_lifecycle.vectors.json`'s `REVOKED` →
+    `REVOKED_UNACKED` at the point `RevokeAccess` fires.
+  - **Option B:** keep a single `REVOKED` state plus a derived `ack_overdue` flag computed from
+    `revoked_at` age — smaller footprint, but conflates state with derived staleness, and an
+    auditor has to know to check the flag rather than seeing an honest state.
+  - **Option C:** do nothing; rely on `revoked_at` age for operator/auditor judgment — doesn't
+    actually address the "never shown as done" honesty gap `CONSOLE_design.md` flagged.
+- Why A: consistent with how every other lifecycle stage in this project is modeled (explicit
+  states, e.g. `inbound_shares`' PENDING_ACCEPT/ACCEPTED/REJECTED/EXPIRED, not a flag on a generic
+  state), and fixes the `access_grants.status` CHECK-constraint gap in the same migration instead
+  of two separate ones.
+- Rules out: treating REVOKED_UNACKED as a derived/soft value instead of a first-class persisted
+  state; leaving `access_grants.status` unable to express GRANTED/DELETED at all.
+- Status: **proposed — awaiting sign-off.** No schema/vector/code change until signed off —
+  renaming an already-shipped, already-tested vector state (`REVOKED` → `REVOKED_UNACKED`) is a
+  breaking-ish contract change that needs explicit sign-off, not a silent rename.
+
 ## 2026-07-04 — ADR-0042 — `acting_user` convention for non-human/remote-attributed triggers (refines ADR-0032)
 - Context: a Console-track design discovery pass (`CONSOLE_design.md` §10.14) noted that
   `audit_log.acting_user` (ADR-0032) is defined for the direct-operator-call case
