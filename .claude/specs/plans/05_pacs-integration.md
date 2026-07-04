@@ -32,13 +32,20 @@ handoff** — see `09_protocol-v2.md` for why the FPID refactor is sequenced *af
 - **Risk / notes:** Study Instance UID stays local — assert it never appears in an event.
 
 ### T3 — Canonical export (ADR-0008)
-- **Precondition:** T2.
+- **Precondition:** T1 (not T2 — the canonical archive builder operates on DICOM instance file
+  paths only, independent of Orthanc, and T1's mock export needs it too; corrected from the
+  original T2 precondition once implementation showed the real dependency).
 - **Change:** implement export producing the **canonical payload** — deterministic ustar of
   Part-10 instances sorted by SOPInstanceUID, normalized headers, uncompressed — as a staging
-  artifact (a spool file, streamed, never fully buffered).
-- **Acceptance:** `cargo test -p medmesh-pacs` (with `medmesh-transfer` hash util) proves the
-  export matches `integrity_hash.vectors.json`: order/mtime/permission-independent, byte-diff
-  sensitive.
+  artifact (a spool file, streamed, never fully buffered). SHA-256 hashing lives here too, using
+  the plain `sha2` crate directly — NOT a "medmesh-transfer hash util" as originally phrased,
+  since `medmesh-transfer` doesn't exist yet (M6) and `medmesh-pacs`/`medmesh-transfer` are
+  sibling adapter crates that can't depend on each other (`04_architecture.md` §3).
+- **Acceptance:** `cargo test -p medmesh-pacs` proves the export matches
+  `integrity_hash.vectors.json` cases 1-3 (canonical archive construction + hash determinism:
+  order/mtime/permission-independent, byte-diff sensitive). Cases 4-5 (consumer accept/abort on
+  hash match/mismatch) are `medmesh-transfer`'s job (M6 T4) — `proven_by` in the vectors file
+  reflects this split.
 - **Risk / notes:** this is the interop linchpin — two implementations must hash-match. Keep the
   canonicalization here, not in the transfer engine.
 

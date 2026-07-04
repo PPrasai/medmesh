@@ -2207,6 +2207,7 @@ dependencies = [
  "dicom-core",
  "dicom-dictionary-std",
  "dicom-object",
+ "filetime",
  "medmesh-core",
  "medmesh-ports",
  "sha2",
@@ -2214,6 +2215,7 @@ dependencies = [
  "tempfile",
  "thiserror 2.0.18",
  "tokio",
+ "uuid",
 ]
 
 [[package]]

@@ -6,7 +6,10 @@ both fails in this environment (TLS trust issue) and would violate the "no netwo
 tests" rule (CLAUDE.md §4) if it worked.
 
 - `study1_instance_a.dcm` / `study1_instance_b.dcm` — same `StudyInstanceUID`/`SeriesInstanceUID`
-  (one study, two instances). File names are deliberately out of `SOPInstanceUID` order
-  (`..._a` sorts after `..._b`) so a canonical-export test proves it sorts by UID, not by
-  filename or file order.
+  (one study, two instances). Correction (M5 T3): their `SOPInstanceUID`s happen to sort in the
+  same order as their file names (`..._a`'s UID `...1000.1.1.1` < `..._b`'s UID
+  `...1000.1.1.2`), so filename order can't be used to prove sort-by-UID here — the
+  canonical-export test instead builds the archive from both `[a, b]` and `[b, a]` path orders
+  and asserts identical output, which is order-independent regardless of what the filenames
+  happen to spell.
 - `study2_instance_a.dcm` — a second, single-instance study with a different modality (MR).

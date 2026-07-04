@@ -1,6 +1,6 @@
 {
-  "description": "Canonical transfer payload + Transfer Integrity Hash (ADR-0008). The payload is a deterministic POSIX ustar archive of DICOM Part-10 instances, sorted ascending by SOPInstanceUID, uncompressed, with normalized headers (mtime=0, uid=gid=0, mode=0644, empty owner/group). The hash is SHA-256 over that byte stream. Two independent implementations MUST produce the same hash for the same instance set. Proves UC-2 (verify) and UC-6 (mismatch abort). Concrete byte fixtures live next to the medmesh-transfer tests; these are the behavioral assertions.",
-  "proven_by": "medmesh-transfer",
+  "description": "Canonical transfer payload + Transfer Integrity Hash (ADR-0008). The payload is a deterministic POSIX ustar archive of DICOM Part-10 instances, sorted ascending by SOPInstanceUID, uncompressed, with normalized headers (mtime=0, uid=gid=0, mode=0644, empty owner/group). The hash is SHA-256 over that byte stream. Two independent implementations MUST produce the same hash for the same instance set. Proves UC-2 (verify) and UC-6 (mismatch abort).",
+  "proven_by": "medmesh-pacs (canonical archive construction + hash determinism, cases 1-3, M5 T3) + medmesh-transfer (consumer-side accept/abort on hash match/mismatch, cases 4-5, M6 T4)",
   "canonical_rules": {
     "archive_format": "ustar",
     "entry_order": "ascending by SOPInstanceUID",
@@ -30,12 +30,14 @@
     },
     {
       "name": "consumer accepts a matching hash and proceeds to import",
+      "proven_by": "medmesh-transfer (M6 T4; not yet implemented)",
       "expected_hash": "match",
       "recomputed_hash": "match",
       "expect": { "import": true, "event": "TransferCompleted (after receipt)" }
     },
     {
       "name": "consumer aborts import on hash mismatch (UC-6)",
+      "proven_by": "medmesh-transfer (M6 T4; not yet implemented)",
       "expected_hash": "abc...",
       "recomputed_hash": "def...",
       "expect": { "import": false, "audit_event": "TransferFailed", "ledger_event": "none", "session_status": "FAILED", "custodian_notified": true }
