@@ -13,7 +13,7 @@ use medmesh_core::{NodeId, OrganizationId};
 use medmesh_ports::{MembershipPort, PeerCachePort, TransportEvent};
 use medmesh_storage::{init_db, SqlitePeerCache};
 use medmesh_transport::{build_swarm, run_node, LifecycleContext, LocalIdentity};
-use tokio::sync::{broadcast, Notify};
+use tokio::sync::{broadcast, mpsc, Notify};
 
 struct AlwaysActiveMembership;
 
@@ -102,9 +102,17 @@ async fn run_test() {
         force_disconnect: &kill_b,
     };
 
+    let (_outbound_a, outbound_rx_a) = mpsc::unbounded_channel();
+    let (_outbound_b, outbound_rx_b) = mpsc::unbounded_channel();
+
     // A has no bootstrap peers (pure listener role here); B bootstraps from A.
-    let node_a = run_node(&mut swarm_a, Vec::new(), &ctx_a);
-    let node_b = run_node(&mut swarm_b, vec![(peer_id_a, addr_a)], &ctx_b);
+    let node_a = run_node(&mut swarm_a, Vec::new(), &ctx_a, outbound_rx_a);
+    let node_b = run_node(
+        &mut swarm_b,
+        vec![(peer_id_a, addr_a)],
+        &ctx_b,
+        outbound_rx_b,
+    );
     tokio::pin!(node_a);
     tokio::pin!(node_b);
 

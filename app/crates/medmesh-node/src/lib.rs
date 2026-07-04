@@ -16,9 +16,11 @@ use libp2p::{Multiaddr, PeerId};
 use medmesh_config::{LogFormat, LogLevel, Networking, Observability, RawConfig};
 use medmesh_core::NodeId;
 use medmesh_ports::TransportEvent;
-use medmesh_transport::{run_node, LifecycleContext, LocalIdentity};
+use medmesh_transport::{
+    run_node, Libp2pTransport, LifecycleContext, LocalIdentity, OutboundCommand,
+};
 use tokio::net::TcpListener;
-use tokio::sync::{broadcast, Notify};
+use tokio::sync::{broadcast, mpsc, Notify};
 use tokio::task::JoinHandle;
 
 use membership::ProvisionalMembership;
@@ -31,6 +33,10 @@ pub struct BootedNode {
     pub peer_id: PeerId,
     pub swarm_listen_addrs: Vec<Multiaddr>,
     pub local_addr: std::net::SocketAddr,
+    /// The `TransportPort` for this node's running libp2p event loop (M8 T1a) — lets a test or
+    /// a later-wired `medmesh-application` service send/receive arbitrary protocol messages
+    /// with a `READY` peer, not just the handshake.
+    pub transport: Arc<Libp2pTransport>,
     server_task: JoinHandle<Result<(), std::io::Error>>,
 }
 
@@ -94,6 +100,12 @@ pub async fn bootstrap(config: &RawConfig) -> anyhow::Result<BootedNode> {
     let (events_tx, _) = broadcast::channel::<TransportEvent>(64);
     let force_disconnect = Arc::new(Notify::new());
     let peers = Arc::new(AtomicU32::new(0));
+    let (outbound_tx, outbound_rx) = mpsc::unbounded_channel::<OutboundCommand>();
+    let transport = Arc::new(Libp2pTransport::new(
+        peer_id,
+        outbound_tx,
+        events_tx.clone(),
+    ));
 
     spawn_peer_counter(events_tx.subscribe(), peers.clone());
 
@@ -108,7 +120,7 @@ pub async fn bootstrap(config: &RawConfig) -> anyhow::Result<BootedNode> {
                 events: &events_tx,
                 force_disconnect: &force_disconnect,
             };
-            run_node(&mut swarm, bootstrap_peers, &ctx).await
+            run_node(&mut swarm, bootstrap_peers, &ctx, outbound_rx).await
         });
     }
 
@@ -151,6 +163,7 @@ pub async fn bootstrap(config: &RawConfig) -> anyhow::Result<BootedNode> {
         peer_id,
         swarm_listen_addrs,
         local_addr,
+        transport,
         server_task,
     })
 }
