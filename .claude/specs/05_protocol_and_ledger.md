@@ -157,3 +157,124 @@ ledger-derived membership; implements all commands in §1; emits all on-ledger e
 writers; verifies transfer integrity over the canonical payload; enforces every §9 invariant;
 implements revocation + deletion acknowledgement; executes commands idempotently; and rejects
 replays. Conformance is measured against the `contracts/` vectors, not this prose.
+
+---
+
+## Protocol v2 (patient identity, accept-gate, merge, emergency — decisions.md ADR-0022–0034)
+
+> Extends §1–§12 above; does not replace any v1 invariant (PHI-off-ledger, deterministic
+> derivation, bounded-memory streaming, idempotency, hexagonal boundaries all still hold).
+> Vocabulary additions: ADR-0034. Sequenced into the build per `plans/09_protocol-v2.md`.
+
+### 13. Push accept-gate (ADR-0025)
+
+Access and movement are still separate (§6, ADR-0002), but a **push** (grant-first) grant no
+longer authorizes streaming by itself. Push flow:
+`GrantAccess → AccessGranted (on-ledger, authorizes only) → inbound_shares row (PENDING_ACCEPT)
+→ recipient operator issues AcceptTransfer or RejectTransfer (peer-to-peer, not on-ledger) →
+(if accepted) stream as in §6 steps 3–7 → TransferCompleted`. An unaccepted push auto-revokes
+after `sharing.push_accept_ttl_ms`. **Pull** (request-first) is unchanged: the `RequestTransfer`
+itself is the recipient's acceptance, so a subsequent `AccessGranted` streams directly — no
+accept step. `TransferCompleted` remains the only on-ledger record of a successful transfer
+either way; Accept/Reject are never on-ledger.
+
+### 14. Federation Patient ID (FPID) (ADR-0023)
+
+The custodian mints an opaque per-patient UUID (the FPID) the first time a patient is federated,
+and places it on-ledger as a **required** field of `StudyRegistered`
+(`events.schema.json#/$defs/StudyRegistered.federation_patient_id`). Each org keeps a **local**
+`local_patient_id ↔ FPID` mapping (`db_schema.sql` `patients` table; may hold a national ID) that
+never leaves the org. Matching an inbound FPID/demographics to a local patient record is
+**deterministic** when a national/regional patient ID is present; absent that, the **recipient
+operator confirms** the match from demographics carried peer-to-peer (§15) — never silent or
+automatic.
+
+### 15. PHI routing invariant (ADR-0024)
+
+The DICOM payload and any patient-matching data (demographics, national ID) travel
+**peer-to-peer only** — in transfer-session/pull-request payloads, never in an on-ledger event.
+The ledger carries **opaque** values only: FPID, `federation_study_id`, org ids, event types,
+timestamps, hashes, signatures, and merge mappings (`alias_patient_id → canonical_patient_id`).
+This is §10's PHI firewall, restated for the patient-identity/merge additions: nothing in §14, §16,
+or §17 below weakens it.
+
+### 16. Chain discovery (ADR-0026)
+
+A consumer holding an FPID queries the ledger for every custodian with a `StudyRegistered`
+carrying that `federation_patient_id`, and sends **independent** pull requests to each — a flat
+fan-out, never a relay of an already-received managed copy. Each custodian authorizes
+independently (non-transitive trust: ADR-0007's per-org trust decisions are not transitively
+extended by chain discovery); partial fulfillment across custodians is the expected outcome, not
+an error. Emergency requests (§18) are honored across every custodian found this way.
+
+### 17. Federated patient merge (ADR-0027)
+
+`RequestMerge` (initiator → counterpart, peer-to-peer, carries PHI evidence — never on-ledger)
+proposes that `alias_patient_id` and `canonical_patient_id_candidate` are the same person. The
+counterpart responds `AcceptMerge` (co-signs) or `RejectMerge`. On acceptance, the initiator
+commits a **dual-signed** `PatientMerged` event (`events.schema.json#/$defs/PatientMerged` — a
+patient-level event; it does **not** extend `LedgerEventBase`, since a merge is not scoped to one
+`federation_study_id`): `writer_org_id` is the initiator, `counterparty_org_id`/
+`counterparty_signature` is the confirming org. Every member reconciles `patient_aliases`
+(`alias_patient_id → canonical_patient_id`) from this event. v1: pairwise (one alias, one
+canonical per event), operator-confirmed both sides, no automatic un-merge or split.
+
+### 18. Emergency / break-glass access (ADR-0028)
+
+A consumer-initiated **emergency pull** carries a mandatory structured justification. If the
+custodian node has **`sharing.emergency_auto_release`** enabled (an explicit per-node opt-in —
+never a federation-wide default), it auto-grants, auto-accepts (skipping §13's accept-gate), and
+streams immediately: `AccessGranted.emergency = true` (on-ledger, always visible in history),
+the requesting user recorded locally (§19, ADR-0032), the custodian operator notified
+immediately, and access auto-revoked after `sharing.emergency_access_ttl_ms`. If not opted in,
+the request queues flagged URGENT for manual operator action. Every emergency release — opted-in
+or not — requires a mandatory post-hoc review record. Emergency requests are honored across
+chain fan-out (§16): a custodian reached via chain discovery does not get to ignore the
+emergency flag.
+
+### 19. Reason-for-access, consent withdrawal, and user attribution (ADR-0029, ADR-0032)
+
+Every identified request carries a reason-for-access + attestation, stored **locally** in
+`access_requests.reason_for_access` / the local `audit_log` — never as PHI-bearing text on the
+ledger. A node MAY additionally commit a **hash** of that reason on-ledger
+(`AccessGranted.reason_for_access_hash`), gated by the config toggle
+`sharing.reason_for_access_ledger_hash` (**default off**). Consent withdrawal is a single
+operator action — "revoke all active grants for this FPID" — implemented as a batch of ordinary
+per-grant `RevokeAccess` commands (§7), not a new ledger primitive. Because the admin API sees
+one operator token per node (ADR-0012), the acting individual's identity is passed by the caller
+via the `X-MedMesh-Acting-User` header and recorded in the node's **local** `audit_log.acting_user`
+column (never on-ledger); reason-for-access and break-glass records reference this actor. A
+patient-facing self-service data-management app is future/separate work.
+
+### 20. Ledger ownership table (refresh of §8)
+
+| Event | Writer |
+|-------|--------|
+| `StudyRegistered` | Custodian |
+| `TransferRequested` | Consumer |
+| `AccessGranted` | Custodian |
+| `TransferCompleted` | Custodian (after verifying Consumer receipt; dual-signed) |
+| `AccessRevoked` | Custodian |
+| `DeletionAcknowledged` | Consumer |
+| `PatientMerged` | Initiator (Custodian **or** Consumer role at the patient level); counterparty co-signs (ADR-0027) — the one exception to "exactly one writer," since a merge is a joint claim about two orgs' own local records. |
+
+### 21. Ledger validation invariants (refresh of §9)
+
+Protocol v2 adds to §9's numbered rules (executable once authored into
+`ledger_invariants.vectors.json` at implementation time, per `plans/09_protocol-v2.md`):
+
+9. `StudyRegistered` MUST carry a `federation_patient_id`.
+10. `PatientMerged` is accepted only when: both `alias_patient_id` and `canonical_patient_id`
+    have appeared in a prior `StudyRegistered.federation_patient_id`, and the event carries a
+    valid **dual signature** (`writer_signature` + `counterparty_signature`).
+11. After a `PatientMerged` event, any subsequent event referencing `alias_patient_id` derives
+    state under `canonical_patient_id` (alias resolution is transparent to every other rule).
+12. Governance actions (member admit/suspend/remove/key-rotation, ADR-0031) are **not** node- or
+    console-initiated commands; the node's derivation only ever *reads* their ledger-recorded
+    effect on membership — it never originates them.
+
+### 22. PACS backend independence (ADR-0033)
+
+§5's export/import canonical-payload path (ADR-0008) is unchanged regardless of PACS backend.
+`pacs.backend_type` selects `orthanc` or `dicomweb` (QIDO-RS/WADO-RS/STOW-RS); `medmesh-pacs`'s
+`PacsPort` stays PACS-agnostic either way (`04_architecture.md`).

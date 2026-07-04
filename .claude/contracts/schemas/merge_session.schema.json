@@ -1,0 +1,49 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://medmesh.dev/contracts/merge_session.schema.json",
+  "title": "MedMesh federated patient merge control messages (protocol v2)",
+  "description": "Payload shapes for RequestMerge/AcceptMerge/RejectMerge, referenced by message_envelope.schema.json (ADR-0027, ADR-0034). These are peer-to-peer only; PHI evidence for the merge NEVER appears in the on-ledger PatientMerged event (ADR-0024) -- only the opaque alias/canonical FPID pair does. On mutual agreement, the initiator commits the dual-signed PatientMerged event (events.schema.json#/$defs/PatientMerged) using the counterparty_signature carried in AcceptMergePayload.",
+  "$defs": {
+    "Uuid": { "type": "string", "format": "uuid" },
+    "SignatureHex": { "type": "string", "pattern": "^[0-9a-f]{128}$" },
+
+    "RequestMergePayload": {
+      "type": "object",
+      "description": "Initiator -> counterparty: proposes that alias_patient_id and canonical_patient_id_candidate are the same person, with PHI-bearing evidence (demographics) carried peer-to-peer only.",
+      "additionalProperties": false,
+      "required": ["alias_patient_id", "canonical_patient_id_candidate", "requesting_org_id", "justification"],
+      "properties": {
+        "alias_patient_id": { "$ref": "#/$defs/Uuid", "description": "The FPID the initiator believes is a duplicate." },
+        "canonical_patient_id_candidate": { "$ref": "#/$defs/Uuid", "description": "The FPID the initiator proposes as the survivor." },
+        "requesting_org_id": { "$ref": "#/$defs/Uuid" },
+        "justification": { "type": "string", "minLength": 1, "description": "Operator-authored reason + matching evidence (PHI-bearing; peer-to-peer only, never on-ledger, ADR-0024)." }
+      }
+    },
+
+    "AcceptMergePayload": {
+      "type": "object",
+      "description": "Counterparty -> initiator: confirms the merge and co-signs it. The initiator uses counterparty_signature as the dual-sign half of the on-ledger PatientMerged event.",
+      "additionalProperties": false,
+      "required": ["alias_patient_id", "canonical_patient_id", "counterparty_org_id", "counterparty_signature"],
+      "properties": {
+        "alias_patient_id": { "$ref": "#/$defs/Uuid" },
+        "canonical_patient_id": { "$ref": "#/$defs/Uuid" },
+        "counterparty_org_id": { "$ref": "#/$defs/Uuid" },
+        "counterparty_signature": { "$ref": "#/$defs/SignatureHex", "description": "Counterparty's signature over (alias_patient_id, canonical_patient_id); becomes PatientMerged.counterparty_signature (ADR-0027)." }
+      }
+    },
+
+    "RejectMergePayload": {
+      "type": "object",
+      "description": "Counterparty -> initiator: declines the proposed merge. No ledger event is produced; both FPIDs remain distinct.",
+      "additionalProperties": false,
+      "required": ["alias_patient_id", "canonical_patient_id_candidate", "counterparty_org_id"],
+      "properties": {
+        "alias_patient_id": { "$ref": "#/$defs/Uuid" },
+        "canonical_patient_id_candidate": { "$ref": "#/$defs/Uuid" },
+        "counterparty_org_id": { "$ref": "#/$defs/Uuid" },
+        "reason": { "type": ["string", "null"], "description": "Optional free-text reason; PHI-bearing, peer-to-peer only." }
+      }
+    }
+  }
+}

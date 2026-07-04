@@ -22,8 +22,12 @@
         "AcceptTransfer",
         "RejectTransfer",
         "RevokeAccess",
-        "RequestDeletion"
-      ]
+        "RequestDeletion",
+        "RequestMerge",
+        "AcceptMerge",
+        "RejectMerge"
+      ],
+      "$comment": "RequestMerge/AcceptMerge/RejectMerge added in protocol v2 (ADR-0027, ADR-0034); shapes in merge_session.schema.json."
     },
 
     "OnLedgerEvent": {
@@ -35,8 +39,10 @@
         "AccessGranted",
         "TransferCompleted",
         "AccessRevoked",
-        "DeletionAcknowledged"
-      ]
+        "DeletionAcknowledged",
+        "PatientMerged"
+      ],
+      "$comment": "PatientMerged added in protocol v2 (ADR-0027, ADR-0034); patient-level, not study-level (does not extend LedgerEventBase)."
     },
 
     "LocalAuditEvent": {
@@ -70,14 +76,15 @@
     },
 
     "ledgerOwnership": {
-      "description": "Non-schema reference table: exactly one writer per on-ledger event (spec 05 §8).",
+      "description": "Non-schema reference table: exactly one writer per on-ledger event (spec 05 §8). PatientMerged is the one exception carrying two orgs (writer = initiator, counterparty = confirmer, ADR-0027) — both sign, but 'writer' below means the initiator role for consistency with every other row.",
       "const": {
         "StudyRegistered": "Custodian",
         "TransferRequested": "Consumer",
         "AccessGranted": "Custodian",
         "TransferCompleted": "Custodian",
         "AccessRevoked": "Custodian",
-        "DeletionAcknowledged": "Consumer"
+        "DeletionAcknowledged": "Consumer",
+        "PatientMerged": "Custodian-or-Consumer (initiator; counterparty co-signs, ADR-0027)"
       }
     },
 
@@ -100,7 +107,11 @@
     "StudyRegistered": {
       "type": "object",
       "allOf": [{ "$ref": "#/$defs/LedgerEventBase" }],
-      "properties": { "event_type": { "const": "StudyRegistered" } },
+      "properties": {
+        "event_type": { "const": "StudyRegistered" },
+        "federation_patient_id": { "$ref": "#/$defs/Uuid", "description": "Opaque FPID (ADR-0023); enables chain discovery (ADR-0026). Minted by the custodian on first federation of the patient." }
+      },
+      "required": ["federation_patient_id"],
       "unevaluatedProperties": false
     },
     "TransferRequested": {
@@ -122,7 +133,9 @@
         "in_response_to": {
           "oneOf": [{ "$ref": "#/$defs/Uuid" }, { "type": "null" }],
           "description": "operation_id of a TransferRequested (request-first) or null (grant-first). ADR-0002."
-        }
+        },
+        "emergency": { "type": "boolean", "default": false, "description": "Break-glass grant (ADR-0028); custodian opt-in auto-release, on-ledger so an emergency release is always visible in history." },
+        "reason_for_access_hash": { "oneOf": [{ "$ref": "#/$defs/Sha256Hex" }, { "type": "null" }], "description": "Optional hash of the local reason-for-access record; off by default (ADR-0029, config sharing.reason_for_access_ledger_hash)." }
       },
       "required": ["consumer_org_id"],
       "unevaluatedProperties": false
@@ -159,6 +172,26 @@
         "revocation_operation_id": { "$ref": "#/$defs/Uuid", "description": "The AccessRevoked being acknowledged." }
       },
       "required": ["revocation_operation_id"],
+      "unevaluatedProperties": false
+    },
+
+    "PatientMerged": {
+      "type": "object",
+      "description": "Patient-level event (ADR-0027): does NOT extend LedgerEventBase, since a merge is not scoped to one federation_study_id. writer_org_id is the merge initiator; counterparty_org_id/counterparty_signature are the other org's dual-sign confirmation (ADR-0027).",
+      "required": ["event_type", "operation_id", "writer_org_id", "timestamp", "writer_signature",
+                   "alias_patient_id", "canonical_patient_id", "counterparty_org_id", "counterparty_signature"],
+      "properties": {
+        "event_type": { "const": "PatientMerged" },
+        "operation_id": { "$ref": "#/$defs/Uuid", "description": "Idempotency key; duplicates rejected (ADR-0004)." },
+        "writer_org_id": { "$ref": "#/$defs/Uuid", "description": "The merge initiator (whichever org sent RequestMerge)." },
+        "counterparty_org_id": { "$ref": "#/$defs/Uuid", "description": "The org that confirmed via AcceptMerge." },
+        "timestamp": { "$ref": "#/$defs/Timestamp" },
+        "protocol_version": { "type": "string", "pattern": "^\\d+\\.\\d+\\.\\d+$", "default": "1.0.0" },
+        "alias_patient_id": { "$ref": "#/$defs/Uuid", "description": "FPID being retired." },
+        "canonical_patient_id": { "$ref": "#/$defs/Uuid", "description": "Surviving FPID." },
+        "writer_signature": { "$ref": "#/$defs/SignatureHex" },
+        "counterparty_signature": { "$ref": "#/$defs/SignatureHex", "description": "Dual-sign: both orgs agree (ADR-0027)." }
+      },
       "unevaluatedProperties": false
     }
   }

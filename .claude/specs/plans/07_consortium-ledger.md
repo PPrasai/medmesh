@@ -1,12 +1,16 @@
 # 07 — Consortium ledger (Substrate)
 
-Linked intent: `.claude/specs/05_protocol_and_ledger.md` §8–§10; `07_security.md` §3
-(membership); `04_architecture.md` (`medmesh-ledger`, `LedgerPort`, forbidden `ledger→storage`)
-Linked contracts: `contracts/schemas/events.schema.json`,
-`contracts/test_vectors/ledger_invariants.vectors.json`, `contracts/schemas/db_schema.sql`
-(`ledger_sync_state`, `organizations` cache)
+Linked intent: `.claude/specs/05_protocol_and_ledger.md` §8–§10, §17 (merge), §20–§21 (v2
+ownership/invariants refresh); `07_security.md` §3 (membership), §6 (v2 safeguards);
+`04_architecture.md` (`medmesh-ledger`, `LedgerPort`, forbidden `ledger→storage`)
+Linked contracts: `contracts/schemas/events.schema.json` (`PatientMerged`,
+`StudyRegistered.federation_patient_id`), `contracts/test_vectors/ledger_invariants.vectors.json`,
+`contracts/schemas/db_schema.sql` (`ledger_sync_state`, `organizations` cache, `patient_aliases`)
 Milestone order: ADR-0006 (M7 of 8). Replace the mock ledger with the real Substrate adapter;
 add on-chain validation, sync, and ledger-derived membership.
+**Precondition (protocol v2): `09_protocol-v2.md`'s FPID bounded refactor must land first**
+(ADR-0035) — T1 below implements `PatientMerged` validation against that refactor's types.
+**ADR-0031 also shrinks T4** (below) to read-only: no governance commands land in this milestone.
 
 > **Highest-risk milestone — spike first (ADR-0017).** Before starting the build lane below, run
 > a throwaway spike (`.claude/spikes/`) that proves the chosen Substrate/Polkadot-SDK version
@@ -28,13 +32,20 @@ add on-chain validation, sync, and ledger-derived membership.
 
 ### T1 — Substrate runtime: events, ownership, validation invariants
 - **Precondition:** T0 finding recorded and versions pinned.
-- **Change:** implement the consortium pallet(s): the six on-ledger events with single-writer
-  ownership (spec §8), signature verification by an **active member**, and the §9 validation
-  invariants (both orderings; transfer gated on active grant; duplicate operation_id rejected).
-- **Acceptance:** runtime tests iterate `ledger_invariants.vectors.json`; every accept/reject
+- **Change:** implement the consortium pallet(s): the on-ledger events with their ownership
+  (spec §8/§20 — six single-writer events plus the dual-signed `PatientMerged` exception),
+  signature verification by an **active member**, and the §9/§21 validation invariants (both
+  transfer orderings; transfer gated on active grant; duplicate operation_id rejected;
+  `StudyRegistered` requires `federation_patient_id`; `PatientMerged` requires both FPIDs to
+  pre-exist and a valid dual signature; alias→canonical resolution after a merge).
+- **Acceptance:** runtime tests iterate `ledger_invariants.vectors.json` — **author the
+  `PatientMerged`/FPID cases in this task** (handoff §2d's "author as you implement": adding
+  them earlier would fail against `medmesh-core`'s pre-refactor vocabulary enum, so they were
+  deliberately deferred to here, not added during the protocol-v2 spec pass). Every accept/reject
   matches the same vectors the M4 derivation fold uses (validator and derivation agree).
 - **Risk / notes:** the validator and the application-side fold MUST agree — sharing one vectors
-  file is the guard against divergence (resolves B1/B2 across both layers).
+  file is the guard against divergence (resolves B1/B2 across both layers, and now the v2
+  merge/FPID rules too).
 
 ### T2 — `LedgerPort` adapter: submit + await confirmation + query
 - **Precondition:** T1.
@@ -59,18 +70,21 @@ add on-chain validation, sync, and ledger-derived membership.
 - **Risk / notes:** deterministic derivation across nodes is the ledger's whole point — assert
   byte-equal derived state on both.
 
-### T4 — Ledger-derived membership (`MembershipPort`, ADR-0007)
+### T4 — Ledger-derived membership, read-only (`MembershipPort`, ADR-0007, narrowed by ADR-0031)
 - **Precondition:** T3.
 - **Change:** genesis seeds founding members; admit/suspend/remove/key-rotation are on-ledger
-  events. `MembershipPort` reads the ledger-derived cache (`organizations.trust_status` +
-  `ledger_height`), refreshed by the sync task. Replace the M2 stub membership check in the
-  handshake with the real ledger-derived check.
-- **Acceptance:** integration test: suspend an org on-ledger → both nodes refuse new federation
-  ops with it and reject its handshakes (UC-5); the local cache matches ledger-derived
-  membership. Full `./verify.sh` green.
+  events, but per ADR-0031 the **node never originates them** — they land via direct ledger/admin
+  access or genesis, outside this node's code paths. `MembershipPort` only **reads** the
+  ledger-derived cache (`organizations.trust_status` + `ledger_height`), refreshed by the sync
+  task. Replace the M2 stub membership check in the handshake with the real ledger-derived check.
+- **Acceptance:** integration test: suspend an org on-ledger (via direct RPC/test harness, not
+  through any node-exposed command) → both nodes refuse new federation ops with it and reject its
+  handshakes (UC-5); the local cache matches ledger-derived membership. Full `./verify.sh` green.
 - **Risk / notes:** local `trust_status` is a cache, never authoritative — assert it can't grant
-  access the ledger doesn't.
+  access the ledger doesn't. Assert `medmesh-node`/`medmesh-api` expose no admit/suspend/remove/
+  rotate endpoint — ADR-0031 must be true of the shipped surface, not just the plan text.
 
 ## Out of scope for this plan
-Decentralized governance, dynamic voting (future work). No PHI ever enters the runtime storage —
-assert event shapes carry only the §10-permitted fields.
+Decentralized governance, dynamic voting, and any admit/suspend/remove/key-rotation **command**
+surface in the node or a future Console (ADR-0031 — that's a separate future governance app). No
+PHI ever enters the runtime storage — assert event shapes carry only the §10/§15-permitted fields.

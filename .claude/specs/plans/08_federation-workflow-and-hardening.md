@@ -12,11 +12,16 @@ Milestone order: ADR-0006 (M8 of 8). Combines the original ops-readiness + harde
 - **Change:** stand up the two-node topology (`node-a`, `node-b`) from `03_runtime.md` with real
   transport, real transfer, real (or containerized) Orthanc, and the `--dev` Substrate node.
   Wire the complete referral workflow: register → (request/grant, both orderings) → transfer →
-  verify → complete → revoke → deletion-ack.
-- **Acceptance:** one integration test per ★ flow (UC-1..UC-9) drives it end-to-end through real
-  wiring; both nodes derive identical history. These are the tests the verify gate's integration
-  step runs.
-- **Risk / notes:** this is the seam-catcher milestone — unit-green was never "done".
+  verify → complete → revoke → deletion-ack. Protocol v2: also wire push-with-accept-gate,
+  identified pull with matching, chain fan-out, federated merge, and emergency/break-glass.
+- **Acceptance:** one integration test per ★ flow — UC-1..UC-9 **and** UC-14..UC-18 (protocol v2:
+  push accept-gate, pull with matching, chain fan-out, merge, emergency) — drives it end-to-end
+  through real wiring; both nodes derive identical history. These are the tests the verify gate's
+  integration step runs.
+- **Risk / notes:** this is the seam-catcher milestone — unit-green was never "done". UC-16/17
+  need a **three-node** topology (a consumer plus two custodians) to actually exercise fan-out
+  and merge, not just the two-node pair — extend `03_runtime.md`'s dev topology for this task if
+  the two-node pair can't express it.
 
 ### T2 — Operational readiness: health, metrics, audit, diagnostics
 - **Precondition:** T1.
@@ -31,11 +36,16 @@ Milestone order: ADR-0006 (M8 of 8). Combines the original ops-readiness + harde
 - **Precondition:** T1.
 - **Change:** author `app/docker-compose.yml` (dev) and `app/docker-compose.prod.yml` (prod
   parity: TLS/proxy, no debug ports, env secrets) and `app/.env.example` with every variable from
-  `03_runtime.md`. Add the boot smoke check to the verify gate.
+  `03_runtime.md`. Add the boot smoke check to the verify gate. Every `sharing.*` config field
+  (protocol v2, `config.schema.json`) needs a documented `.env.example` entry with a safe dummy
+  value, same as every other required field.
 - **Acceptance:** from a clean checkout, `docker compose -f app/docker-compose.yml up --build`
   brings both nodes up; `curl -fsS localhost:8080/health` returns 200/READY and node-a lists
   node-b as a peer. Prod compose builds and boots. Placeholder scan finds nothing.
 - **Risk / notes:** build success ≠ running app — the gate boots the stack, not just builds it.
+  The future Console + Console API get their own service(s) added to **both** compose files
+  under the parity rule (CLAUDE.md §5c) **when they're built** (ADR-0022) — not a placeholder
+  service now.
 
 ### T4 — Security review + key lifecycle checks
 - **Precondition:** T1.

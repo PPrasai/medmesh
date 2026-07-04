@@ -10,6 +10,245 @@ ledger spike). These decisions are binding on the specs, contracts, and plans in
 
 ---
 
+## 2026-07-04 — ADR-0035 — FPID bounded refactor is sequenced between M5 and M6, not before M5 (amends ADR-0006's milestone order for the protocol-v2 insertion point)
+- Context: The protocol-v2 handoff says the FPID bounded refactor (patient identity in
+  `medmesh-core`/`medmesh-storage`/`events.schema.json`) must land "before M5/M6/M7 build on
+  them." But M5 (PACS integration: discover/export/import/delete against Orthanc) never
+  references patient identity, FPID, or any protocol-v2 concept — none of its tasks touch
+  `studies.federation_patient_id` or the new `patients`/`patient_aliases`/`access_requests`/
+  `inbound_shares` tables. M6 (accept-gate, `inbound_shares`) and M7 (`PatientMerged`,
+  read-only membership) are the milestones that actually build on the refactor.
+- Decision: The FPID bounded refactor is its own plan (`specs/plans/09_protocol-v2.md`),
+  sequenced **after M5 completes and before M6 starts** — not before M5. M5 continues
+  unblocked (this session's in-flight PacsPort/mock work is unaffected) and additionally picks
+  up the `dicomweb` backend (ADR-0033) as one of its own tasks, since that's PACS-scoped, not
+  patient-identity-scoped.
+- Why: Inserting an unrelated refactor before an already-in-progress, unaffected milestone
+  would be exactly the kind of unnecessary rework CLAUDE.md's "smallest correct step" principle
+  warns against; the refactor only needs to land before the milestones that actually consume it.
+- Rules out: Blocking or re-sequencing M5 on the FPID refactor; starting M6 or M7 before the
+  refactor's own acceptance checks (in `09_protocol-v2.md`) pass.
+- Status: accepted
+
+## 2026-07-04 — ADR-0034 — Protocol-v2 vocabulary (extends ADR-0001)
+- Context: Protocol v2 (patient identity, merge, emergency access) needs new wire primitives
+  that ADR-0001's vocabulary doesn't cover.
+- Decision: Commands add `RequestMerge`, `AcceptMerge`, `RejectMerge`; on-ledger events add
+  `PatientMerged`; `StudyRegistered` gains `federation_patient_id`; `AccessGranted` gains an
+  `emergency` flag and an optional `reason_for_access_hash`; the transfer-request (pull) path
+  gains an `emergency` flag; `AcceptTransfer`/`RejectTransfer` (already in ADR-0001's vocabulary)
+  gain push-gate semantics (ADR-0025) — names unchanged.
+- Why: One closed, versioned vocabulary (ADR-0001's own rationale) has to be amended explicitly
+  rather than letting v2 fields appear ad hoc in payloads.
+- Rules out: Silent divergence of the vocabulary from the contracts; inventing new command/event
+  names outside this list.
+- Status: accepted
+
+## 2026-07-04 — ADR-0033 — PACS access standardized on DICOMweb (adds a `dicomweb` backend alongside `orthanc`)
+- Context: Not every member org self-hosts Orthanc; some use managed/SaaS PACS that only expose
+  DICOMweb (QIDO-RS/WADO-RS/STOW-RS), not Orthanc's proprietary REST API.
+- Decision: Add a `dicomweb` PACS backend alongside `orthanc`, selected by `pacs.backend_type`.
+  `medmesh-pacs`'s `PacsPort` stays PACS-agnostic; the two backends differ only by base URL +
+  auth + wire client, not by port shape or by any federation-workflow logic.
+- Why: A second backend behind the same port is cheaper than special-casing SaaS PACS in the
+  application layer, and keeps `medmesh-pacs` the only place that knows about PACS wire formats.
+- Rules out: Hard-coding Orthanc REST as the only PACS integration; PACS-backend-specific logic
+  outside `medmesh-pacs`.
+- Status: accepted
+
+## 2026-07-04 — ADR-0032 — User attribution flows caller → node → local audit (`X-MedMesh-Acting-User`)
+- Context: The admin API authenticates one operator bearer token per node (ADR-0012); it has no
+  concept of the individual clinician/operator behind a given call. Reason-for-access,
+  break-glass, and future Console-driven actions all need to know *who* acted, for the local
+  audit trail.
+- Decision: The caller passes the acting user's identity in a request header
+  (`X-MedMesh-Acting-User`); the node records it in its **local** `audit_log.acting_user`
+  column — never on the ledger. Reason-for-access and break-glass records reference this actor.
+- Why: The node deliberately has no user/session model of its own (that's the future Console
+  API's job, ADR-0022); a passed-through header is the smallest thing that makes local audit
+  attributable without the node taking on authentication it doesn't own.
+- Rules out: An audit trail that attributes every action to "the operator"; the node
+  implementing its own user accounts/sessions.
+- Status: accepted
+
+## 2026-07-04 — ADR-0031 — Governance (admit/suspend/remove/key-rotation) is out of node/console scope; `MembershipPort` becomes read-only
+- Context: `04_architecture.md`/M7's original plan had the node's `MembershipPort` implicitly
+  carrying governance actions alongside membership reads. Protocol v2 clarifies that admitting,
+  suspending, or removing a member org, and rotating its key, are consortium governance
+  decisions, not node operations.
+- Decision: Governance actions move to a separate, future governance app; for now they happen
+  via direct ledger/admin API access or genesis. The node's `MembershipPort` only **reads**
+  ledger-derived membership (ADR-0007 is unaffected: the ledger is still the trust anchor). M7's
+  membership task shrinks to read-only — no governance commands or UI in the node or any future
+  Console.
+- Why: Keeps the node's trust surface small: it consumes membership state, it doesn't mint it.
+  A governance app is a distinct, higher-stakes trust boundary that shouldn't hide inside the
+  per-org node.
+- Rules out: Membership-management workflows (admit/suspend/remove/rotate) in the node or the
+  future Console/Console API.
+- Status: accepted
+
+## 2026-07-04 — ADR-0030 — No de-identification; whole-study sharing granularity (v1)
+- Context: De-identification was floated as a possible sharing mode, and per-series/instance
+  sharing as a possible granularity refinement.
+- Decision: Drop de-identification entirely — a CT/MR series reconstructs the patient regardless
+  of stripped tags, so a de-id lane would be a false sense of privacy. All shares are
+  full-fidelity, identified. Sharing granularity is the **whole study**; no per-series/instance
+  sharing in v1.
+- Why: A de-id lane that doesn't actually de-identify (imaging data is inherently
+  re-identifiable) adds engineering surface for no real privacy gain; whole-study granularity
+  matches ADR-0008's canonical payload (already a whole-study archive) and avoids a partial-
+  transfer state machine nobody asked for yet.
+- Rules out: A de-identification code path; partial-study (per-series/instance) sharing in v1.
+- Status: accepted
+
+## 2026-07-04 — ADR-0029 — Reason-for-access is a local, attributed record; consent withdrawal is a one-action revoke-all
+- Context: Every identified access needs a justification for compliance/audit, but PHI-bearing
+  reason text must not land on the shared ledger (ADR-0024). Patients also need a way to have
+  access "turned off," but a patient-facing app is future work.
+- Decision: Every identified request carries a reason-for-access + attestation, stored **locally**
+  in `audit_log` (see the `access_requests.reason_for_access` column). Optionally, a node may also
+  commit a **hash** of that reason on-ledger — a config toggle (`sharing.reason_for_access_ledger_hash`),
+  **default off**. Consent withdrawal is one operator action: "revoke all active grants for this
+  FPID" (not a per-grant hunt). A patient-facing self-service data-management app is future/separate.
+- Why: Keeping the reason text local (only its hash optionally on-ledger) satisfies audit needs
+  without adding PHI-adjacent free text to the shared, tamper-evident ledger every member holds
+  a full copy of.
+- Rules out: Unattributed access; PHI reason text on the ledger; a per-grant-only revoke path
+  with no single "withdraw everything for this patient" action.
+- Status: accepted
+
+## 2026-07-04 — ADR-0028 — Emergency / break-glass access is custodian opt-in, time-boxed, and always post-hoc reviewed
+- Context: A clinician may need a study before a custodian operator can manually approve a grant
+  (e.g. an unconscious patient at another facility). The protocol needs a defined break-glass
+  path that doesn't become a standing bypass of authorization.
+- Decision: A consumer-initiated **emergency pull** carries a mandatory structured
+  justification. If the custodian node has **emergency auto-release enabled** (an explicit,
+  per-node opt-in config flag, `sharing.emergency_auto_release`), it auto-grants, auto-accepts
+  (skipping the push accept-gate, ADR-0025), and streams immediately; otherwise the request is
+  queued flagged URGENT for manual operator action. Safeguards: the requesting user's identity is
+  recorded (ADR-0032); `AccessGranted` carries an on-ledger `emergency` flag; the custodian
+  operator is notified immediately; access is **time-boxed** (short auto-revoke via
+  `sharing.emergency_access_ttl_ms`); every emergency release requires a mandatory post-hoc
+  review. Emergency requests are honored across chain fan-out (ADR-0026) — a custodian doesn't
+  get to ignore an emergency flag just because the request arrived via chain discovery.
+- Why: Auto-release must be something each custodian org explicitly signs up for (opt-in), never
+  a federation-wide default, and every auto-release must be visible on-ledger and time-limited so
+  it can't quietly become permanent, unaudited access.
+- Rules out: A consumer forcing release unilaterally; always-on federation-wide auto-release;
+  emergency access with no on-ledger flag, no time-box, or no post-hoc review.
+- Status: accepted
+
+## 2026-07-04 — ADR-0027 — Federated patient merge: mutual, dual-signed, operator-confirmed (v1: no auto-unmerge)
+- Context: The same patient can be independently registered under two different FPIDs at two
+  orgs (e.g. minted before either org knew about the other's record). Reconciling them can't be
+  either org's unilateral decision — a false merge conflates two different patients' data.
+- Decision: An operator who detects two FPIDs are the same person sends `RequestMerge` (carrying
+  PHI evidence, peer-to-peer only, never on-ledger). The counterpart operator responds
+  `AcceptMerge` or `RejectMerge`. On mutual agreement, a canonical FPID is chosen
+  deterministically (the other becomes an alias) and a **dual-signed** `PatientMerged` event
+  (opaque `alias_patient_id → canonical_patient_id`, no PHI) is committed to the ledger so every
+  member reconciles the same way. v1 is pairwise (one alias, one canonical per event), operator-
+  confirmed, with no automatic un-merge or split.
+- Why: Dual-signing is the same non-repudiation pattern already used for `TransferCompleted`
+  (ADR-0011) — a merge is a joint claim about two orgs' own data and neither side should be able
+  to force it alone; keeping evidence P2P-only preserves the PHI-off-ledger invariant (ADR-0024)
+  for merge the same way it already holds for transfer.
+- Rules out: A unilateral/single-signed merge; an automatic un-merge or split mechanism in v1;
+  PHI evidence appearing in the on-ledger `PatientMerged` event.
+- Status: accepted
+
+## 2026-07-04 — ADR-0026 — Chain discovery: flat, non-transitive fan-out by FPID
+- Context: A consumer holding a Federation Patient ID (ADR-0023) may want every custodian's copy
+  of that patient's studies, not just the one it already knows about — "follow the chain" across
+  the consortium.
+- Decision: A consumer holding an FPID queries the ledger for every custodian that has registered
+  a study under that FPID (via `StudyRegistered.federation_patient_id`) and sends **independent**
+  pull requests to each one — a flat fan-out, not a recursive relay through intermediate holders.
+  Each custodian authorizes independently (non-transitive trust: being trusted by org A does not
+  make you trusted by org B); partial fulfillment (some custodians grant, some don't or can't) is
+  the normal, expected outcome. Emergency requests (ADR-0028) are honored across every custodian
+  in the fan-out.
+- Why: A flat fan-out keeps trust decisions where ADR-0007 already puts them — with each
+  custodian, independently — instead of letting a relay path implicitly extend trust between
+  orgs that never agreed to it.
+- Rules out: Relaying a received managed copy onward to a third org; one custodian's grant
+  implying another custodian's grant (transitive auto-grant).
+- Status: accepted
+
+## 2026-07-04 — ADR-0025 — Push has an accept-gate (grant alone does not stream); pull's request is its own acceptance
+- Context: On the existing grant-first path (ADR-0002), a `GrantAccess` from the custodian could
+  be read as authorization to stream immediately — but a push the recipient never asked for
+  shouldn't land in their PACS without their own operator confirming they want it.
+- Decision: On the **push** (grant-first) path, `AccessGranted` only *authorizes*; the recipient
+  must separately issue `AcceptTransfer` (or `RejectTransfer`) — commands already in ADR-0001's
+  vocabulary, now carrying push-gate semantics — before the stream begins. This adds a "pending
+  inbound" state (`inbound_shares`, `PENDING_ACCEPT`) to the transfer state machine (M6),
+  including a TTL (`sharing.push_accept_ttl_ms`) after which an unaccepted push auto-revokes. On
+  the **pull** (request-first) path, the `RequestTransfer` itself is the recipient's acceptance,
+  so a subsequent grant streams directly — no separate accept step. Accept/Reject stay
+  peer-to-peer messages, not on-ledger events; the ledger still records only `TransferCompleted`
+  on success.
+- Why: A pull already encodes "I asked for this"; a push doesn't, so only the push path needs an
+  extra explicit yes from the recipient. Keeping Accept/Reject off-ledger avoids recording every
+  offered-but-declined share as permanent consortium history.
+- Rules out: A grant auto-streaming on the push path with no recipient confirmation.
+- Status: accepted
+
+## 2026-07-04 — ADR-0024 — PHI routing: peer-to-peer only for PHI and matching data; the ledger carries opaque values only
+- Context: FPID-on-ledger (ADR-0023) and patient matching both risk pulling PHI onto the shared,
+  tamper-evident ledger that every consortium member holds a full copy of, if not constrained
+  explicitly.
+- Decision: The DICOM payload (name/DOB/sex/national ID) and any pull-request matching data
+  travel **peer-to-peer only**. The ledger carries **opaque** values only: FPID,
+  `federation_study_id`, org ids, event types, timestamps, hashes, and signatures — plus, per
+  ADR-0027, opaque merge mappings.
+- Why: This is the FPID/merge-era restatement of the existing PHI firewall (`00_overview.md`,
+  `07_security.md`) — adding patient identity and merge to the protocol must not weaken that
+  invariant.
+- Rules out: Demographics, national ID, or any other matching data in any on-ledger event field.
+- Status: accepted
+
+## 2026-07-04 — ADR-0023 — Federation Patient ID (FPID): opaque per-patient UUID, minted by the custodian, placed on-ledger
+- Context: "Follow the chain" (ADR-0026) and cross-org patient matching need a stable handle that
+  identifies the same patient across independent orgs' local systems, without putting a raw
+  MRN/national ID on the shared ledger.
+- Decision: An opaque per-patient UUID (FPID), minted by the custodian the first time a patient
+  is federated. Each org keeps a **local-only** `local_patient_id ↔ FPID` mapping (may hold a
+  national ID locally, per the `patients` table); that mapping never leaves the org. The FPID
+  itself **is** placed on the ledger, as a required field of `StudyRegistered`, so any holder of
+  an FPID can discover other custodians of the same patient (chain discovery, ADR-0026).
+  Matching an incoming FPID/demographics to a local patient record is deterministic when a
+  national/regional patient ID is present; absent that, the **recipient operator confirms** the
+  match from demographics carried in the P2P payload (ADR-0024) — never silent/automatic.
+- Why: The FPID has to be on-ledger for chain discovery to work at all, but it's opaque (a UUID),
+  so the "cross-org linkage is now visible to every member" trade-off (an FPID reveals *that* a
+  patient is federated somewhere, not *who* they are) is accepted deliberately rather than
+  avoided by keeping FPID fully local (which would make chain discovery impossible).
+- Rules out: Raw MRN/national ID/StudyUID on the ledger; silent fuzzy auto-linking of patient
+  records without operator confirmation.
+- Status: accepted
+
+## 2026-07-04 — ADR-0022 — Frontend reinstated as a planned future track (supersedes ADR-0018); node keeps the operator-token admin API for now
+- Context: ADR-0018 said "no frontend," reasoning that the REST admin API was a sufficient
+  operator interface. Protocol v2's richer operator actions (accept/reject a pending push,
+  confirm a patient match, approve an emergency post-hoc review, initiate/accept a merge) make a
+  curl-driven workflow increasingly impractical for a real operator, but the frontend's own
+  design (screens, auth mechanics, notification transport) isn't decided yet.
+- Decision: A per-org **Console (SPA) + Console API (TypeScript/Node BFF)**, co-located in the
+  org's trust boundary, is reinstated as a **future** track — planned, recorded (handoff §8), but
+  **not** built or specced-to-implement now. The node keeps its existing operator-token admin API
+  (ADR-0012) unchanged in the meantime.
+- Why: Building UI code against a frontend design that isn't finalized would risk exactly the
+  kind of rework CLAUDE.md's "smallest correct step" principle warns against; recording the
+  intent now (rather than silently letting ADR-0018 stand as final) avoids re-litigating "should
+  there be a frontend" later.
+- Rules out: Treating "no frontend" (ADR-0018) as a permanent decision; building Console/Console
+  API code or specs during the node milestones (M5–M9).
+- Status: accepted (supersedes ADR-0018)
+
+---
+
 ## 2026-07-04 — ADR-0021 — `medmesh-api` also depends on `medmesh-ports` (amends `04_architecture.md` §2's "api → core, application")
 - Context: M4 T5 wires the mutating admin endpoints to the workflow functions in
   `medmesh-application` (`register_study`, `grant_access`, `revoke_access`), which take

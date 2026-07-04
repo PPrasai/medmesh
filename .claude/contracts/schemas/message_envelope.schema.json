@@ -31,9 +31,10 @@
         "AcceptTransfer", "RejectTransfer", "RevokeAccess", "RequestDeletion",
         "StudyRegistered", "TransferRequested", "AccessGranted",
         "TransferCompleted", "AccessRevoked", "DeletionAcknowledged",
-        "TransferReceipt", "TransferSessionProposal", "TransferSessionAccept"
+        "TransferReceipt", "TransferSessionProposal", "TransferSessionAccept",
+        "RequestMerge", "AcceptMerge", "RejectMerge", "PatientMerged"
       ],
-      "$comment": "Ledger command/event payloads are defined in events.schema.json; the transfer-session control payloads (TransferSessionProposal/TransferSessionAccept/TransferReceipt) are defined in transfer_session.schema.json."
+      "$comment": "Ledger command/event payloads are defined in events.schema.json; the transfer-session control payloads (TransferSessionProposal/TransferSessionAccept/TransferReceipt) are defined in transfer_session.schema.json; the merge control payloads (RequestMerge/AcceptMerge/RejectMerge) are defined in merge_session.schema.json (protocol v2, ADR-0027/ADR-0034). PatientMerged is the on-ledger-commit notification, mirroring how StudyRegistered etc. are also notified over the envelope. AccessGranted's emergency flag and RequestTransfer's emergency flag (ADR-0028) are payload fields, not new message_type values."
     },
     "message_id": { "type": "string", "format": "uuid", "description": "Globally unique; a duplicate is rejected (replay protection)." },
     "operation_id": { "type": "string", "format": "uuid", "description": "Idempotency key; a repeat returns the original result without re-executing." },

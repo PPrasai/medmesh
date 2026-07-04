@@ -72,7 +72,40 @@ The REST admin/ops API can register studies and grant/revoke access, so:
   and least privilege (admin token, per-key roles). A formal HIPAA/GDPR control matrix is a
   pre-production deliverable, not part of the reference build's core.
 
-## 6. Cryptographic guarantees
+## 6. Protocol v2: patient identity, merge, and emergency access (ADR-0022–0034)
+
+- **PHI routing invariant (ADR-0024):** the DICOM payload and any patient-matching data
+  (demographics, national ID) travel peer-to-peer only, never in an on-ledger event. The ledger
+  carries opaque values only — FPID, `federation_study_id`, org ids, timestamps, hashes,
+  signatures, and merge mappings. This is the existing §5 PHI firewall, restated: FPID and merge
+  do not create a new PHI-on-ledger exception.
+- **Acknowledged cross-org linkage from FPID-on-ledger (ADR-0023):** placing the opaque FPID on
+  `StudyRegistered` lets any member who learns an FPID discover *that* the same patient has
+  studies at other custodians (chain discovery), even without learning who the patient is. This
+  is a deliberate, accepted trade-off — it's what makes "follow the chain" possible — not an
+  oversight; it's a strictly weaker disclosure than a raw MRN/national ID would be, and it's
+  scoped to permissioned consortium members only (the same threat-model boundary as §1).
+- **Merge is dual-signed, evidence-off-ledger (ADR-0027):** `PatientMerged` requires both orgs'
+  signatures (the same non-repudiation pattern as `TransferCompleted`, §2), so neither org can
+  force a merge unilaterally; the PHI evidence behind the merge decision stays peer-to-peer,
+  never touching the ledger.
+- **Emergency/break-glass safeguards (ADR-0028):** auto-release is **opt-in per custodian node**
+  (`sharing.emergency_auto_release`), never a federation-wide default. Every auto-release is:
+  recorded with the requesting user's identity (ADR-0032), flagged on-ledger
+  (`AccessGranted.emergency = true`, so it's visible in every member's derived history, not
+  hidden), time-boxed (`sharing.emergency_access_ttl_ms` auto-revoke), and subject to a mandatory
+  post-hoc review. A custodian that has not opted in never auto-releases, regardless of how the
+  request arrives (direct or chain fan-out).
+- **User attribution without node-side accounts (ADR-0032):** the node authenticates one operator
+  token per node (§4); it deliberately does not implement its own user/session model. The acting
+  individual's identity is passed by the caller (`X-MedMesh-Acting-User`) and recorded only in
+  the node's local `audit_log.acting_user` — never on-ledger, never treated as an authentication
+  credential.
+- **Governance narrowed, not weakened (ADR-0031):** admit/suspend/remove/key-rotation still
+  happen only via the ledger (§3 is unchanged); the node's `MembershipPort` is now explicitly
+  read-only, so no node or future Console code path can originate a governance action.
+
+## 7. Cryptographic guarantees
 
 - All peer communication is authenticated + encrypted (libp2p Noise).
 - Every protocol message and every ledger event is digitally signed; invalid signatures

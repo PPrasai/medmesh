@@ -75,6 +75,25 @@ in `CLAUDE.md §4`.
 - **Security:** mutual peer auth + encryption (libp2p Noise), signed messages and ledger
   events, three-key model (ADR-0011), authenticated admin API (ADR-0012).
 
+## Protocol v2 additions (decisions.md ADR-0022–0034)
+
+- **Patient identity crosses orgs via an opaque Federation Patient ID (FPID)**, minted by the
+  custodian and placed on-ledger (`StudyRegistered.federation_patient_id`, ADR-0023). Trade-off
+  accepted deliberately: an FPID reveals *that* a patient is federated at other custodians (chain
+  discovery, ADR-0026) to any member who holds it, in exchange for making "follow the chain"
+  possible at all without a raw MRN/national ID ever appearing on the shared ledger. Demographics
+  and matching data stay peer-to-peer only (ADR-0024) — the FPID itself carries no PHI.
+- **No de-identification; whole-study sharing only (v1)** (ADR-0030). A de-identified imaging
+  study is still generally re-identifiable, so a de-id lane would be a false privacy guarantee;
+  all shares are full-fidelity and scoped to a whole study, not a series/instance.
+- **Governance is out of node/console scope** (ADR-0031): admitting, suspending, removing a
+  member org, or rotating its key are consortium governance decisions made via direct
+  ledger/admin access or genesis today, and via a separate future governance app later. The node
+  (and any future Console) only ever *reads* ledger-derived membership.
+- A per-org **Console (SPA) + Console API** is reinstated as a **planned future track**
+  (ADR-0022, supersedes ADR-0018) — not built or specced-to-implement during the node milestones.
+  The node keeps its operator-token admin API (ADR-0012) unchanged for now.
+
 ## Runtime & deployment
 
 How it runs (local + production compose, config via env, one-command start, health smoke) is

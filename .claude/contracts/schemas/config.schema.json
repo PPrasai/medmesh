@@ -5,7 +5,7 @@
   "description": "Fully explicit, no hidden defaults, immutable after startup, fail-fast validation (spec 03; ADR-0013). Resolution order CLI > env > TOML. Immutable config is held in memory only and is NEVER written to the DB (the mutable ledger cursor lives in the ledger_sync_state table instead).",
   "type": "object",
   "additionalProperties": false,
-  "required": ["node_identity", "networking", "transport_limits", "pacs", "ledger", "storage", "observability", "admin_api", "security", "workflow", "feature_flags"],
+  "required": ["node_identity", "networking", "transport_limits", "pacs", "ledger", "storage", "observability", "admin_api", "security", "workflow", "feature_flags", "sharing"],
   "properties": {
     "node_identity": {
       "type": "object",
@@ -59,7 +59,7 @@
       "additionalProperties": false,
       "required": ["backend_type", "base_url", "timeout_ms"],
       "properties": {
-        "backend_type": { "type": "string", "enum": ["orthanc", "mock"] },
+        "backend_type": { "type": "string", "enum": ["orthanc", "dicomweb", "mock"], "description": "'dicomweb' (QIDO-RS/WADO-RS/STOW-RS) added in protocol v2 (ADR-0033) for self-hosted/managed PACS that don't expose Orthanc's REST API; medmesh-pacs's PacsPort is unchanged either way." },
         "base_url": { "type": "string", "format": "uri" },
         "auth_token_source": {
           "description": "Externalized PACS auth; never inline. Optional.",
@@ -152,6 +152,25 @@
         "enable_ledger_sync": { "type": "boolean" },
         "enable_audit_streaming": { "type": "boolean" }
       }
+    },
+    "sharing": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Protocol-v2 sharing policy: push accept-gate TTL, optional grant expiry, emergency/break-glass opt-in, reason-for-access ledger-hash toggle (ADR-0025, ADR-0028, ADR-0029).",
+      "required": ["push_accept_ttl_ms", "emergency_auto_release", "reason_for_access_ledger_hash"],
+      "properties": {
+        "push_accept_ttl_ms": { "type": "integer", "minimum": 60000, "description": "Unaccepted push auto-revokes after this (ADR-0025)." },
+        "grant_ttl_ms": { "type": ["integer", "null"], "minimum": 60000, "description": "Optional accepted-grant expiry; null = off (ADR-0029/v1 default)." },
+        "emergency_auto_release": { "type": "boolean", "description": "Custodian opt-in for break-glass auto-grant + auto-accept (ADR-0028)." },
+        "emergency_access_ttl_ms": { "type": "integer", "minimum": 60000, "description": "Time-box for emergency-granted access; required if emergency_auto_release is true." },
+        "reason_for_access_ledger_hash": { "type": "boolean", "description": "Also commit a hash of the local reason-for-access on-ledger (ADR-0029, default false)." }
+      },
+      "allOf": [
+        {
+          "if": { "properties": { "emergency_auto_release": { "const": true } } },
+          "then": { "required": ["emergency_access_ttl_ms"] }
+        }
+      ]
     }
   }
 }
