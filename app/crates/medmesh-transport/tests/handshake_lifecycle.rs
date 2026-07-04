@@ -12,8 +12,8 @@ use medmesh_core::{NodeId, OrganizationId};
 use medmesh_ports::MembershipPort;
 use medmesh_protocol::{HandshakeMessage, HandshakePayload, SignedHandshake};
 use medmesh_transport::{
-    accept_handshake, build_swarm, dial_and_handshake, ControlBehaviour, HandshakeError,
-    LocalIdentity,
+    accept_handshake, build_swarm, dial_and_handshake, HandshakeError, LocalIdentity,
+    MedMeshBehaviour,
 };
 use parity_scale_codec::Encode;
 
@@ -37,7 +37,7 @@ fn identity(network_id: &str) -> LocalIdentity {
     }
 }
 
-async fn first_listen_addr(swarm: &mut Swarm<ControlBehaviour>) -> Multiaddr {
+async fn first_listen_addr(swarm: &mut Swarm<MedMeshBehaviour>) -> Multiaddr {
     loop {
         if let SwarmEvent::NewListenAddr { address, .. } = swarm.select_next_some().await {
             return address;
@@ -156,7 +156,10 @@ async fn bad_signature_is_rejected_before_ready() {
                 if !request_sent {
                     if let SwarmEvent::ConnectionEstablished { peer_id, .. } = event {
                         if peer_id == peer_id_a {
-                            swarm_b.behaviour_mut().send_request(&peer_id_a, tampered.encode());
+                            swarm_b
+                                .behaviour_mut()
+                                .control
+                                .send_request(&peer_id_a, tampered.encode());
                             request_sent = true;
                         }
                     }

@@ -17,7 +17,7 @@ use medmesh_protocol::{
 };
 use parity_scale_codec::{Decode, Encode};
 
-use crate::swarm::ControlBehaviour;
+use crate::swarm::{MedMeshBehaviour, MedMeshBehaviourEvent};
 
 /// This node's protocol version (`05_protocol_and_ledger.md` §11).
 pub const PROTOCOL_VERSION: &str = "1.0.0";
@@ -106,7 +106,7 @@ pub(crate) fn check_against<'a>(
 /// Dials `peer` at `addr`, sends our signed handshake once connected, and awaits + validates
 /// the peer's response. Returns the peer's verified `HandshakeMessage` on success.
 pub async fn dial_and_handshake(
-    swarm: &mut Swarm<ControlBehaviour>,
+    swarm: &mut Swarm<MedMeshBehaviour>,
     peer: PeerId,
     addr: Multiaddr,
     identity: &LocalIdentity,
@@ -120,7 +120,10 @@ pub async fn dial_and_handshake(
         match swarm.select_next_some().await {
             SwarmEvent::ConnectionEstablished { peer_id, .. } if peer_id == peer => {
                 let signed = identity.sign()?;
-                break swarm.behaviour_mut().send_request(&peer, signed.encode());
+                break swarm
+                    .behaviour_mut()
+                    .control
+                    .send_request(&peer, signed.encode());
             }
             SwarmEvent::OutgoingConnectionError {
                 peer_id: Some(id),
@@ -135,21 +138,25 @@ pub async fn dial_and_handshake(
 
     loop {
         match swarm.select_next_some().await {
-            SwarmEvent::Behaviour(request_response::Event::Message {
-                message:
-                    request_response::Message::Response {
-                        request_id: id,
-                        response,
-                    },
-                ..
-            }) if id == request_id => {
+            SwarmEvent::Behaviour(MedMeshBehaviourEvent::Control(
+                request_response::Event::Message {
+                    message:
+                        request_response::Message::Response {
+                            request_id: id,
+                            response,
+                        },
+                    ..
+                },
+            )) if id == request_id => {
                 return decode_and_validate_response(&response, identity, membership).await;
             }
-            SwarmEvent::Behaviour(request_response::Event::OutboundFailure {
-                request_id: id,
-                error,
-                ..
-            }) if id == request_id => {
+            SwarmEvent::Behaviour(MedMeshBehaviourEvent::Control(
+                request_response::Event::OutboundFailure {
+                    request_id: id,
+                    error,
+                    ..
+                },
+            )) if id == request_id => {
                 return Err(HandshakeError::Outbound(error.to_string()));
             }
             _ => {}
@@ -183,19 +190,21 @@ async fn decode_and_validate_response(
 /// dialer's libp2p `PeerId` and its verified `HandshakeMessage` on success; on rejection,
 /// sends the rejection reason and returns an error so the caller can close the connection.
 pub async fn accept_handshake(
-    swarm: &mut Swarm<ControlBehaviour>,
+    swarm: &mut Swarm<MedMeshBehaviour>,
     identity: &LocalIdentity,
     membership: &dyn MembershipPort,
 ) -> Result<(PeerId, HandshakeMessage), HandshakeError> {
     loop {
-        if let SwarmEvent::Behaviour(request_response::Event::Message {
-            peer,
-            message:
-                request_response::Message::Request {
-                    request, channel, ..
-                },
-            ..
-        }) = swarm.select_next_some().await
+        if let SwarmEvent::Behaviour(MedMeshBehaviourEvent::Control(
+            request_response::Event::Message {
+                peer,
+                message:
+                    request_response::Message::Request {
+                        request, channel, ..
+                    },
+                ..
+            },
+        )) = swarm.select_next_some().await
         {
             let signed = SignedHandshake::decode(&mut &request[..])
                 .map_err(|e| HandshakeError::Codec(e.to_string()))?;
@@ -211,6 +220,7 @@ pub async fn accept_handshake(
                     let response = HandshakeResponse::Accepted(our_signed);
                     swarm
                         .behaviour_mut()
+                        .control
                         .send_response(channel, response.encode())
                         .map_err(|_| {
                             HandshakeError::Inbound("response channel closed".to_string())
@@ -221,6 +231,7 @@ pub async fn accept_handshake(
                     let response = HandshakeResponse::Rejected(rejection.as_str().to_string());
                     let _ = swarm
                         .behaviour_mut()
+                        .control
                         .send_response(channel, response.encode());
                     Err(HandshakeError::Rejected(rejection.as_str().to_string()))
                 }

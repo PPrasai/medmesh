@@ -6,6 +6,7 @@ mod handshake;
 mod message_type;
 mod replay;
 mod signature;
+mod transfer_session;
 mod version;
 
 // Lives in `core`, not here: both `ports` (`LedgerPort::submit`) and `protocol` (envelope
@@ -20,4 +21,8 @@ pub use handshake::{
 pub use message_type::{is_known_message_type, KNOWN_MESSAGE_TYPES};
 pub use replay::{check_replay, ReplayCheck, ReplayRejection};
 pub use signature::{verify_ed25519, SignatureError};
+pub use transfer_session::{
+    negotiate_chunk_size, TransferReceipt, TransferSessionAccept, TransferSessionProposal,
+    TRANSFER_PROTOCOL_ID,
+};
 pub use version::is_major_compatible;

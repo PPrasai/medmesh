@@ -12,6 +12,10 @@ use tokio::sync::broadcast;
 pub enum TransportEvent {
     /// A message payload arrived from `from` on the control protocol.
     Inbound { from: NodeId, payload: Vec<u8> },
+    /// A transfer-plane chunk arrived from `from` on `/medmesh/transfer/1.0.0` (M6) -- kept
+    /// distinct from `Inbound` so a subscriber can tell the two planes apart without inspecting
+    /// payload bytes (`04_architecture.md` §5: QoS isolation between the two protocols).
+    InboundChunk { from: NodeId, payload: Vec<u8> },
     /// `peer` reached `READY` (05_protocol_and_ledger.md §2).
     PeerConnected(NodeId),
     /// `peer` dropped out of `READY` (connection lost or deliberately closed).
@@ -33,6 +37,12 @@ pub trait TransportPort: Send + Sync {
     /// Send a message payload to `peer` over the control protocol
     /// (`/medmesh/protocol/1.0.0`). Fails if `peer` is not currently `READY`.
     async fn send(&self, peer: NodeId, payload: Vec<u8>) -> Result<(), TransportError>;
+
+    /// Send one chunk to `peer` over the dedicated transfer protocol
+    /// (`/medmesh/transfer/1.0.0`, M6) -- never the control protocol, so a large transfer can
+    /// never starve control-plane traffic (`04_architecture.md` §5). Fails if `peer` is not
+    /// currently `READY`.
+    async fn send_chunk(&self, peer: NodeId, chunk: Vec<u8>) -> Result<(), TransportError>;
 
     /// Subscribe to inbound messages and peer lifecycle transitions. Each call yields an
     /// independent receiver (broadcast semantics: every subscriber sees every event).

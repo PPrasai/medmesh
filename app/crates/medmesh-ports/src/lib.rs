@@ -10,6 +10,7 @@ mod pacs;
 mod peer_cache;
 mod replay_guard;
 mod transfer;
+mod transfer_session;
 mod transport;
 mod workflow;
 
@@ -21,5 +22,8 @@ pub use pacs::{PacsError, PacsPort, PacsStudyMetadata};
 pub use peer_cache::{PeerCacheError, PeerCachePort, PeerCacheRow};
 pub use replay_guard::{ReplayGuardError, ReplayGuardPort};
 pub use transfer::{TransferError, TransferPort};
+pub use transfer_session::{
+    TransferSessionRow, TransferSessionStoreError, TransferSessionStorePort,
+};
 pub use transport::{TransportError, TransportEvent, TransportPort};
 pub use workflow::{WorkflowInstance, WorkflowStoreError, WorkflowStorePort};

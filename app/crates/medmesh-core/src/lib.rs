@@ -18,7 +18,7 @@ pub use error::DomainError;
 pub use event_payloads::{LedgerEventBase, OnLedgerEventPayload, PatientMergedPayload};
 pub use ids::{
     FederationPatientId, FederationStudyId, MessageId, NodeId, OperationId, OrganizationId,
-    WorkflowId,
+    TransferId, WorkflowId,
 };
 pub use state::{
     ConnectionState, GrantStatus, NodeMode, PendingOperationStatus, TransferDirection,

@@ -18,7 +18,7 @@ use parity_scale_codec::{Decode, Encode};
 
 use crate::handshake::check_against;
 use crate::lifecycle::LifecycleContext;
-use crate::swarm::ControlBehaviour;
+use crate::swarm::{MedMeshBehaviour, MedMeshBehaviourEvent};
 
 struct KnownPeer {
     node_id: NodeId,
@@ -40,7 +40,7 @@ struct PeerEntry {
 /// local-only mode with no bootstrap peers" case from the plan is just this with `peers` never
 /// becoming non-empty.
 pub async fn run_node(
-    swarm: &mut Swarm<ControlBehaviour>,
+    swarm: &mut Swarm<MedMeshBehaviour>,
     bootstrap: Vec<(PeerId, Multiaddr)>,
     ctx: &LifecycleContext<'_>,
 ) -> ! {
@@ -68,8 +68,10 @@ pub async fn run_node(
                             .is_some_and(|p| p.bootstrap_addr.is_some());
                         if is_bootstrap {
                             if let Ok(signed) = ctx.identity.sign() {
-                                let request_id =
-                                    swarm.behaviour_mut().send_request(&peer_id, signed.encode());
+                                let request_id = swarm
+                                    .behaviour_mut()
+                                    .control
+                                    .send_request(&peer_id, signed.encode());
                                 pending_outbound.insert(request_id, peer_id);
                             }
                         }
@@ -80,7 +82,7 @@ pub async fn run_node(
                     SwarmEvent::OutgoingConnectionError { peer_id: Some(peer_id), .. } => {
                         redial_or_forget(swarm, &mut peers, peer_id, ctx).await;
                     }
-                    SwarmEvent::Behaviour(request_response::Event::Message { peer, message, .. }) => {
+                    SwarmEvent::Behaviour(MedMeshBehaviourEvent::Control(request_response::Event::Message { peer, message, .. })) => {
                         match message {
                             request_response::Message::Request { request, channel, .. } => {
                                 handle_inbound_request(swarm, peer, request, channel, &mut peers, ctx).await;
@@ -107,7 +109,7 @@ pub async fn run_node(
 /// On connection loss (or a failed initial dial), redial a bootstrap target; a peer we merely
 /// accepted an inbound connection from is just forgotten (it dials back in on its own).
 async fn redial_or_forget(
-    swarm: &mut Swarm<ControlBehaviour>,
+    swarm: &mut Swarm<MedMeshBehaviour>,
     peers: &mut HashMap<PeerId, PeerEntry>,
     peer_id: PeerId,
     ctx: &LifecycleContext<'_>,
@@ -133,7 +135,7 @@ async fn redial_or_forget(
 }
 
 async fn handle_inbound_request(
-    swarm: &mut Swarm<ControlBehaviour>,
+    swarm: &mut Swarm<MedMeshBehaviour>,
     peer: PeerId,
     request: Vec<u8>,
     channel: ResponseChannel<Vec<u8>>,
@@ -158,6 +160,7 @@ async fn handle_inbound_request(
             let response = HandshakeResponse::Accepted(our_signed);
             if swarm
                 .behaviour_mut()
+                .control
                 .send_response(channel, response.encode())
                 .is_err()
             {
@@ -169,6 +172,7 @@ async fn handle_inbound_request(
             let response = HandshakeResponse::Rejected(rejection.as_str().to_string());
             let _ = swarm
                 .behaviour_mut()
+                .control
                 .send_response(channel, response.encode());
         }
     }

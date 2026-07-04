@@ -86,3 +86,7 @@ uuid_newtype!(
     /// stays local (`db_schema.sql` `patients` table).
     FederationPatientId
 );
+uuid_newtype!(
+    /// Identity of one transfer session (`transfer_sessions` table, M6).
+    TransferId
+);

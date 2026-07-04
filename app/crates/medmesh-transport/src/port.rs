@@ -33,13 +33,19 @@ impl Libp2pTransport {
 impl TransportPort for Libp2pTransport {
     async fn send(&self, _peer: NodeId, _payload: Vec<u8>) -> Result<(), TransportError> {
         Err(TransportError::NotYetImplemented(
-            "Libp2pTransport::send needs M3's generic envelope",
+            "Libp2pTransport::send needs run_node's generic envelope dispatch (deferred to M8 T1, ADR-0037)",
+        ))
+    }
+
+    async fn send_chunk(&self, _peer: NodeId, _chunk: Vec<u8>) -> Result<(), TransportError> {
+        Err(TransportError::NotYetImplemented(
+            "Libp2pTransport::send_chunk needs run_node's generic envelope dispatch (deferred to M8 T1, ADR-0037)",
         ))
     }
 
     async fn subscribe(&self) -> Result<broadcast::Receiver<TransportEvent>, TransportError> {
         Err(TransportError::NotYetImplemented(
-            "Libp2pTransport::subscribe needs M3's generic envelope",
+            "Libp2pTransport::subscribe needs run_node's generic envelope dispatch (deferred to M8 T1, ADR-0037)",
         ))
     }
 }
@@ -55,6 +61,12 @@ mod tests {
         let send_result = transport.send(NodeId::new_v4(), vec![1, 2, 3]).await;
         assert!(matches!(
             send_result,
+            Err(TransportError::NotYetImplemented(_))
+        ));
+
+        let send_chunk_result = transport.send_chunk(NodeId::new_v4(), vec![1, 2, 3]).await;
+        assert!(matches!(
+            send_chunk_result,
             Err(TransportError::NotYetImplemented(_))
         ));
 

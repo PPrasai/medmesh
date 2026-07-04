@@ -168,7 +168,7 @@ fn spawn_peer_counter(mut events: broadcast::Receiver<TransportEvent>, peers: Ar
                 Ok(TransportEvent::PeerDisconnected(id)) => {
                     connected.remove(&id);
                 }
-                Ok(TransportEvent::Inbound { .. }) => {}
+                Ok(TransportEvent::Inbound { .. }) | Ok(TransportEvent::InboundChunk { .. }) => {}
                 Err(broadcast::error::RecvError::Lagged(_)) => continue,
                 Err(broadcast::error::RecvError::Closed) => break,
             }

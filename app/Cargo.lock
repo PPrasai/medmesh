@@ -2264,8 +2264,18 @@ name = "medmesh-transfer"
 version = "0.1.0"
 dependencies = [
  "async-trait",
+ "futures",
+ "libp2p",
  "medmesh-core",
  "medmesh-ports",
+ "medmesh-protocol",
+ "medmesh-transport",
+ "sha2",
+ "tempfile",
+ "thiserror 2.0.18",
+ "tokio",
+ "tracing",
+ "uuid",
 ]
 
 [[package]]

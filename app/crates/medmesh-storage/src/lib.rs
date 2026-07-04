@@ -8,6 +8,7 @@ mod migrate;
 mod outbox;
 mod peer_cache;
 mod replay_guard;
+mod transfer_session;
 mod workflow_store;
 
 use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions};
@@ -18,6 +19,7 @@ pub use idempotency::SqliteIdempotencyStore;
 pub use outbox::SqliteOutbox;
 pub use peer_cache::SqlitePeerCache;
 pub use replay_guard::SqliteReplayGuard;
+pub use transfer_session::SqliteTransferSessionStore;
 pub use workflow_store::SqliteWorkflowStore;
 
 /// Opens (creating if missing) the SQLite database at `sqlite_path`, enables WAL mode and

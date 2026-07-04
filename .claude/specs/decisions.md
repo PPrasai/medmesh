@@ -10,6 +10,37 @@ ledger spike). These decisions are binding on the specs, contracts, and plans in
 
 ---
 
+## 2026-07-04 — ADR-0037 — `Libp2pTransport`'s generic send/subscribe bridge stays deferred to M8 T1; M6 proves the transfer protocol with a direct two-swarm harness
+- Context: Starting M6 (streaming transfer), inspection of `medmesh-transport` found that
+  `run_node` (M2 T4) only ever decodes/handles the raw `SignedHandshake` request/response — it
+  has no generic envelope dispatch wired in (no route from an arbitrary inbound message to
+  `medmesh-protocol`'s `handle_inbound`, no heartbeat handling despite `Heartbeat` being in the
+  vocabulary since ADR-0001). `Libp2pTransport::send`/`subscribe` (`medmesh-ports::TransportPort`'s
+  impl) still return `NotYetImplemented` — their own doc comment says they were left stubbed
+  "until there's a generic message to send (M3+)," and M3 shipped without anyone circling back.
+  M6's `TransferPort` impl needs *some* way to move bytes over `/medmesh/transfer/1.0.0`.
+- Decision: This is not a defect to fix inside M6 — it matches ADR-0006's own stated intent
+  ("workflows are built early against ports+mocks... real adapters fill in," with M8 T1 being
+  where "the complete referral workflow" is wired onto real, live swarms for the first time).
+  M6 proves the transfer protocol (chunked streaming, QoS isolation, resume) with a **direct
+  two-swarm test harness** (`medmesh-transfer`'s own tests, `medmesh-transport` as a
+  dev-dependency — permitted, the forbidden-adapter-edge check only examines normal
+  dependencies) that builds real swarms and drives the transfer-protocol codec directly,
+  bypassing the not-yet-built `Libp2pTransport` bridge. Completing `Libp2pTransport::send`/
+  `subscribe` for real, and wiring generic envelope dispatch (including heartbeats) into
+  `run_node`, remains M8 T1's job, where every piece gets connected for the first time.
+- Why: Rebuilding `run_node` into a generic command router now would be a large, out-of-scope
+  detour from M6's actual deliverable (the transfer engine itself), and would duplicate work
+  M8 T1 already owns. A direct swarm-level test proves the wire protocol genuinely works over
+  real sockets without requiring the full production bridge to exist yet.
+- Rules out: Treating `medmesh-transfer`'s M6 tests as needing to run through `medmesh-node`'s
+  production `run_node`/`Libp2pTransport` path; leaving M6 untested at the real-network level
+  just because that bridge isn't built (the direct-harness test still exercises real TCP+Noise+
+  Yamux+the transfer codec, not mocks).
+- Status: accepted
+
+---
+
 ## 2026-07-04 — ADR-0036 — Orthanc REST shape (spike finding) + auth_token_source convention for Orthanc
 - Context: M5 T2 (Orthanc adapter) required probing the real API first (CLAUDE.md §5 — never
   guess from docs). Spiked against `orthancteam/orthanc:latest` (Orthanc core 1.12.11, API

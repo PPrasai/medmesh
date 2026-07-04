@@ -15,7 +15,7 @@ use medmesh_ports::{MembershipPort, PeerCachePort, PeerCacheRow, TransportEvent}
 use tokio::sync::{broadcast, Notify};
 
 use crate::handshake::{accept_handshake, dial_and_handshake, LocalIdentity};
-use crate::swarm::ControlBehaviour;
+use crate::swarm::MedMeshBehaviour;
 
 /// Delay between automatic reconnection attempts after a lost or failed connection.
 pub const RECONNECT_BACKOFF: Duration = Duration::from_millis(200);
@@ -42,7 +42,7 @@ struct KnownPeer {
 /// loss, reconnect. Runs until externally cancelled (e.g. the caller drops/aborts the task) —
 /// a peer-side rejection or a dropped connection is not fatal, it just triggers a retry.
 pub async fn run_as_dialer(
-    swarm: &mut Swarm<ControlBehaviour>,
+    swarm: &mut Swarm<MedMeshBehaviour>,
     peer: PeerId,
     addr: Multiaddr,
     ctx: &LifecycleContext<'_>,
@@ -97,7 +97,7 @@ pub async fn run_as_dialer(
 /// Drives the listener side forever: accept the next inbound handshake, persist READY, wait
 /// for loss, and go back to accepting (the peer that dials back in reconnects on its own via
 /// `run_as_dialer`; this side just keeps accepting).
-pub async fn run_as_listener(swarm: &mut Swarm<ControlBehaviour>, ctx: &LifecycleContext<'_>) -> ! {
+pub async fn run_as_listener(swarm: &mut Swarm<MedMeshBehaviour>, ctx: &LifecycleContext<'_>) -> ! {
     loop {
         match accept_handshake(swarm, ctx.identity, ctx.membership).await {
             Ok((peer, message)) => {
@@ -132,7 +132,7 @@ pub async fn run_as_listener(swarm: &mut Swarm<ControlBehaviour>, ctx: &Lifecycl
     }
 }
 
-async fn wait_for_disconnect(swarm: &mut Swarm<ControlBehaviour>, peer: PeerId, force: &Notify) {
+async fn wait_for_disconnect(swarm: &mut Swarm<MedMeshBehaviour>, peer: PeerId, force: &Notify) {
     loop {
         tokio::select! {
             event = swarm.select_next_some() => {

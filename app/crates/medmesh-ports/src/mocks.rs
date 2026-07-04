@@ -10,7 +10,7 @@ use std::sync::Mutex;
 
 use async_trait::async_trait;
 use medmesh_core::{
-    MessageId, NodeId, OnLedgerEventPayload, OperationId, OrganizationId, WorkflowId,
+    MessageId, NodeId, OnLedgerEventPayload, OperationId, OrganizationId, TransferId, WorkflowId,
 };
 
 use crate::idempotency::{IdempotencyError, IdempotencyStorePort};
@@ -20,6 +20,9 @@ use crate::outbox::{OutboxError, OutboxPort, PendingOperation};
 use crate::pacs::{PacsError, PacsPort};
 use crate::replay_guard::{ReplayGuardError, ReplayGuardPort};
 use crate::transfer::{TransferError, TransferPort};
+use crate::transfer_session::{
+    TransferSessionRow, TransferSessionStoreError, TransferSessionStorePort,
+};
 use crate::workflow::{WorkflowInstance, WorkflowStoreError, WorkflowStorePort};
 
 /// An in-memory `LedgerPort`. Rejects a re-submitted `operation_id`
@@ -226,16 +229,153 @@ pub struct MockTransfer;
 
 #[async_trait]
 impl TransferPort for MockTransfer {
-    async fn send(&self, _peer: NodeId, _spool_path: &Path) -> Result<(), TransferError> {
-        Err(TransferError::Failed(
-            "not implemented until M6".to_string(),
-        ))
+    async fn send(&self, transfer_id: TransferId) -> Result<(), TransferError> {
+        Err(TransferError::SessionNotFound(transfer_id))
     }
 
-    async fn receive(&self, _peer: NodeId) -> Result<PathBuf, TransferError> {
-        Err(TransferError::Failed(
-            "not implemented until M6".to_string(),
-        ))
+    async fn receive(&self, transfer_id: TransferId) -> Result<(), TransferError> {
+        Err(TransferError::SessionNotFound(transfer_id))
+    }
+}
+
+/// An in-memory `TransferSessionStorePort` (M6 T1/T3).
+#[derive(Default)]
+pub struct MockTransferSessionStore {
+    sessions: Mutex<HashMap<TransferId, TransferSessionRow>>,
+}
+
+impl MockTransferSessionStore {
+    pub fn new() -> Self {
+        Self {
+            sessions: Mutex::new(HashMap::new()),
+        }
+    }
+}
+
+#[async_trait]
+impl TransferSessionStorePort for MockTransferSessionStore {
+    async fn create(&self, session: TransferSessionRow) -> Result<(), TransferSessionStoreError> {
+        self.sessions
+            .lock()
+            .unwrap()
+            .insert(session.transfer_id, session);
+        Ok(())
+    }
+
+    async fn update_progress(
+        &self,
+        transfer_id: TransferId,
+        bytes_transferred: u64,
+        status: medmesh_core::TransferStatus,
+    ) -> Result<(), TransferSessionStoreError> {
+        let mut sessions = self.sessions.lock().unwrap();
+        let session = sessions.get_mut(&transfer_id).ok_or_else(|| {
+            TransferSessionStoreError::Storage(format!("no such transfer session: {transfer_id}"))
+        })?;
+        session.bytes_transferred = bytes_transferred;
+        session.status = status;
+        Ok(())
+    }
+
+    async fn get(
+        &self,
+        transfer_id: TransferId,
+    ) -> Result<Option<TransferSessionRow>, TransferSessionStoreError> {
+        Ok(self.sessions.lock().unwrap().get(&transfer_id).cloned())
+    }
+
+    async fn list_in_progress(&self) -> Result<Vec<TransferSessionRow>, TransferSessionStoreError> {
+        use medmesh_core::TransferStatus;
+        Ok(self
+            .sessions
+            .lock()
+            .unwrap()
+            .values()
+            .filter(|s| {
+                matches!(
+                    s.status,
+                    TransferStatus::Pending | TransferStatus::InProgress
+                )
+            })
+            .cloned()
+            .collect())
+    }
+}
+
+/// An in-memory `TransportPort` for a single simulated peer: whatever is `send`/`send_chunk`ed
+/// is immediately queryable via `sent`/`sent_chunks`, and events pushed via `push_event` are
+/// what `subscribe`'s receiver yields. No real network -- for unit-testing ports/adapters that
+/// depend on `TransportPort` without a live swarm (M6's engine logic; real two-swarm proof
+/// lives in `medmesh-transfer`'s own integration tests per ADR-0037).
+pub struct MockTransportPort {
+    sent: Mutex<Vec<(NodeId, Vec<u8>)>>,
+    sent_chunks: Mutex<Vec<(NodeId, Vec<u8>)>>,
+    events_tx: tokio::sync::broadcast::Sender<crate::transport::TransportEvent>,
+}
+
+impl Default for MockTransportPort {
+    fn default() -> Self {
+        let (events_tx, _) = tokio::sync::broadcast::channel(1024);
+        Self {
+            sent: Mutex::new(Vec::new()),
+            sent_chunks: Mutex::new(Vec::new()),
+            events_tx,
+        }
+    }
+}
+
+impl MockTransportPort {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn sent_chunks(&self) -> Vec<(NodeId, Vec<u8>)> {
+        self.sent_chunks.lock().unwrap().clone()
+    }
+
+    /// Pushes an event every current/future `subscribe()`r will see (broadcast semantics --
+    /// like a real transport, an event pushed before anyone has subscribed is lost, not
+    /// replayed; callers driving both sides of a test must subscribe (start `receive()`) before
+    /// pushing, e.g. by polling `subscriber_count()`).
+    pub fn push_event(&self, event: crate::transport::TransportEvent) {
+        let _ = self.events_tx.send(event);
+    }
+
+    /// Number of live `subscribe()` receivers -- lets a test wait for a concurrently-spawned
+    /// receiver to actually be listening before pushing events (tokio broadcast channels never
+    /// replay history to a subscriber that arrives after the fact).
+    pub fn subscriber_count(&self) -> usize {
+        self.events_tx.receiver_count()
+    }
+}
+
+#[async_trait]
+impl crate::transport::TransportPort for MockTransportPort {
+    async fn send(
+        &self,
+        peer: NodeId,
+        payload: Vec<u8>,
+    ) -> Result<(), crate::transport::TransportError> {
+        self.sent.lock().unwrap().push((peer, payload));
+        Ok(())
+    }
+
+    async fn send_chunk(
+        &self,
+        peer: NodeId,
+        chunk: Vec<u8>,
+    ) -> Result<(), crate::transport::TransportError> {
+        self.sent_chunks.lock().unwrap().push((peer, chunk));
+        Ok(())
+    }
+
+    async fn subscribe(
+        &self,
+    ) -> Result<
+        tokio::sync::broadcast::Receiver<crate::transport::TransportEvent>,
+        crate::transport::TransportError,
+    > {
+        Ok(self.events_tx.subscribe())
     }
 }
 

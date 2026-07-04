@@ -15,7 +15,7 @@ pub use handshake::{accept_handshake, dial_and_handshake, HandshakeError, LocalI
 pub use lifecycle::{run_as_dialer, run_as_listener, LifecycleContext, RECONNECT_BACKOFF};
 pub use node_loop::run_node;
 pub use port::Libp2pTransport;
-pub use swarm::{build_swarm, ControlBehaviour};
+pub use swarm::{build_swarm, MedMeshBehaviour, MedMeshBehaviourEvent};
 
 // Re-exported so callers (node composition root, tests) don't need a direct libp2p
 // dependency just to construct a node identity or listen address.
