@@ -2966,6 +2966,8 @@ dependencies = [
  "reqwest",
  "serde_json",
  "sqlx",
+ "subxt",
+ "subxt-signer",
  "tokio",
  "tracing",
  "tracing-subscriber",

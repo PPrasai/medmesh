@@ -35,3 +35,5 @@ serde_json.workspace = true
 reqwest.workspace = true
 chrono.workspace = true
 uuid.workspace = true
+subxt.workspace = true
+subxt-signer.workspace = true
