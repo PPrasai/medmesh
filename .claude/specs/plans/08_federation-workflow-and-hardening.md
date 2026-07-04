@@ -38,10 +38,8 @@ Milestone order: ADR-0006 (M8 of 8). Combines the original ops-readiness + harde
   parity: TLS/proxy, no debug ports, env secrets) and `app/.env.example` with every variable from
   `03_runtime.md`. Add the boot smoke check to the verify gate. Every `sharing.*` config field
   (protocol v2, `config.schema.json`) needs a documented `.env.example` entry with a safe dummy
-  value, same as every other required field. Per ADR-0038: `medmesh-node`'s admin API stays
-  plain-HTTP internally; `docker-compose.prod.yml` adds a reverse-proxy service (nginx/caddy)
-  terminating TLS in front of it — `security.tls_enabled` is a config-schema field only, not
-  wired into the axum server.
+  value, same as every other required field. `medmesh-node`'s admin API stays plain-HTTP
+  internally in both files (ADR-0038) — the TLS-terminating proxy itself is T3a, below.
 - **Acceptance:** from a clean checkout, `docker compose -f app/docker-compose.yml up --build`
   brings both nodes up; `curl -fsS localhost:8080/health` returns 200/READY and node-a lists
   node-b as a peer. Prod compose builds and boots. Placeholder scan finds nothing.
@@ -49,6 +47,26 @@ Milestone order: ADR-0006 (M8 of 8). Combines the original ops-readiness + harde
   The future Console + Console API get their own service(s) added to **both** compose files
   under the parity rule (CLAUDE.md §5c) **when they're built** (ADR-0022) — not a placeholder
   service now.
+
+### T3a — Admin API TLS/mTLS reverse-proxy sidecar (ADR-0038)
+- **Precondition:** T3.
+- **Change:** add a reverse-proxy service (nginx/caddy/envoy) in front of each node's admin API
+  in **both** compose files (§5c parity — not prod-only): in `docker-compose.yml`, the proxy
+  terminates TLS with locally-generated self-signed dev certs; in `docker-compose.prod.yml`, it
+  terminates TLS with real certs from the environment/secrets manager and additionally verifies
+  client certificates (mTLS) before forwarding to the node's plain-HTTP loopback admin listener
+  — the mTLS half is what lets the future Console (ADR-0022) authenticate to the admin API from
+  a different server without the node itself holding TLS material. `medmesh-node` is unchanged
+  by this task (per ADR-0038 it never terminates TLS); this is purely a new compose service +
+  proxy config.
+- **Acceptance:** `curl -fsS --cacert <dev-ca> https://localhost:<proxy-port>/health` succeeds
+  through the dev proxy; a request without a client certificate to a mutating endpoint is
+  rejected by the proxy in the prod compose config (asserted in the boot smoke check alongside
+  T3's). Both compose files pass the §5c parity check (proxy service present in both, differing
+  only in cert source + mTLS enforcement).
+- **Risk / notes:** this task exists so `security.tls_enabled`'s fail-fast guard (ADR-0038,
+  landed pre-M8) has a real termination point to point operators at — until this task ships, the
+  documented answer for "how do I expose the admin API" is "you can't yet, only loopback."
 
 ### T4 — Security review + key lifecycle checks
 - **Precondition:** T1.
