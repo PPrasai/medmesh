@@ -130,6 +130,7 @@ pub async fn bootstrap(config: &RawConfig) -> anyhow::Result<BootedNode> {
         ledger: Arc::new(medmesh_ports::mocks::MockLedger::new()),
         own_org_id: config.node_identity.organization_id,
         admin_token: Arc::from(admin_token.as_str()),
+        inbound_shares: Arc::new(medmesh_storage::SqliteInboundShareStore::new(db.clone())),
     };
 
     let router = medmesh_api::router(health_state, admin_state);

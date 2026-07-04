@@ -2,6 +2,7 @@
 //! only; `medmesh-application` depends on these traits, adapters implement them.
 
 mod idempotency;
+mod inbound_share;
 mod ledger;
 mod membership;
 pub mod mocks;
@@ -15,6 +16,7 @@ mod transport;
 mod workflow;
 
 pub use idempotency::{IdempotencyError, IdempotencyStorePort};
+pub use inbound_share::{InboundShareRow, InboundShareStoreError, InboundShareStorePort};
 pub use ledger::{LedgerError, LedgerPort};
 pub use membership::MembershipPort;
 pub use outbox::{OutboxError, OutboxPort, PendingOperation};

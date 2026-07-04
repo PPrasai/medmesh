@@ -32,3 +32,5 @@ futures.workspace = true
 [dev-dependencies]
 serde_json.workspace = true
 reqwest.workspace = true
+chrono.workspace = true
+uuid.workspace = true

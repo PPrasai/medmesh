@@ -73,26 +73,39 @@ dedicated libp2p transfer protocol, with resume, bounded memory, and integrity v
 - **Risk / notes:** the "no completion on mismatch" negative is as important as the happy path —
   covered; the *dual-signed ledger event* half of T4 is explicitly out of scope until M7.
 
-### T5 — Push accept-gate (ADR-0025, protocol v2)
+### T5 — Push accept-gate (ADR-0025, protocol v2)  ✅ done (state machine + admin API); ⬜ auto-creation + streaming trigger deferred to M8
 - **Precondition:** T4; `09_protocol-v2.md`'s FPID refactor (`inbound_shares` table exists).
-- **Change:** on a grant-first `AccessGranted`, write an `inbound_shares` row
-  (`PENDING_ACCEPT`) instead of streaming immediately. Add the operator-facing admin API
-  endpoint(s) to accept/reject a pending inbound share (new — author the OpenAPI entry in the
-  same task, per the handoff's as-you-go discipline: `contracts/openapi/admin_api.yaml` gets
-  the endpoint with a handler-conformance test, not designed speculatively ahead of time). On
-  accept, proceed with T1–T4's streaming flow; on reject or TTL expiry
-  (`sharing.push_accept_ttl_ms`), transition the row terminal and commit no `TransferCompleted`.
-  Pull (request-first) is unaffected — no accept-gate on that path (ADR-0025).
-- **Acceptance:** `patient_sharing_v2.vectors.json` accept-gate cases (grant → pending → accept →
-  transfer; grant → reject → no transfer; grant → TTL expiry → auto-revoke), authored in this
-  task per the handoff's "author as you implement" discipline (§2d); a state-transition test on
-  `inbound_shares.status` and the pending-count derived value (CLAUDE.md §1a). Full `./verify.sh`
-  green closes this task.
-- **Risk / notes:** pull must NOT gain an accept-gate by accident — the negative case (pull
-  streams directly off a grant, no `inbound_shares` row at all) needs its own test.
+- **Change:** new `InboundShareStorePort`/`SqliteInboundShareStore` over `inbound_shares`
+  (`create`/`get`/`decide`/`list_overdue`/`list_pending`); new `InboundShareStatus` state enum
+  (`PENDING_ACCEPT`/`ACCEPTED`/`REJECTED`/`EXPIRED`). Admin API gained
+  `POST /inbound-shares/{grantOperationId}/accept` and `.../reject` (added to
+  `admin_api.yaml` with the handler-conformance test in the same task, per the as-you-go
+  discipline), reading the acting operator from `X-MedMesh-Acting-User` (ADR-0032).
+  **Not yet wired:** automatically creating a `PENDING_ACCEPT` row when a grant-first
+  `AccessGranted` arrives (needs ledger sync/P2P delivery, M7/M8 — there is no live mechanism
+  today for a consumer to learn about a grant in real time) and triggering T1–T4's actual
+  streaming flow on accept (needs a live peer connection the admin API's request/response
+  lifecycle doesn't have). Both documented in code comments rather than guessed at.
+- **Acceptance:** `cargo test -p medmesh-storage --test inbound_share` proves the state machine
+  (create → accept, exactly once; a second decision is a typed `NotPending` error, not silently
+  re-applied; `list_overdue`/`list_pending` reflect the derived pending set). `cargo test
+  -p medmesh-node --test inbound_shares_api` proves the same through the real admin API + real
+  SQLite: 401 (no token), 404 (unknown share), 200 (accept/reject), 409 (already decided).
+  `patient_sharing_v2.vectors.json` (full accept→transfer / reject / TTL-expiry→auto-revoke
+  vectors) deferred alongside the streaming-trigger wiring, same reasoning as M7 T1's
+  `PatientMerged` vectors (handoff §2d "author as you implement" — these need the M8 wiring to
+  be meaningful, not just the state machine in isolation).
+- **Risk / notes:** pull must NOT gain an accept-gate by accident — confirmed by construction:
+  `grant_access`/`post_grants` never create an `inbound_shares` row (nothing does yet), so pull's
+  existing T1–T4 flow is untouched. TTL expiry (`list_overdue` → auto-revoke) is implemented as a
+  read; the periodic sweep that calls it is M8 T1's job (needs a background task in the running
+  node, which doesn't exist until then).
 
 ## Out of scope for this plan
 Real Substrate commit (M7) — completion uses the mock `LedgerPort` here. Transfer engine never
 interprets DICOM, submits ledger events, or executes workflows. Emergency auto-accept (that's
 T5's accept-gate being *skipped*, which is M7/M8's emergency-flag wiring, not this plan's job to
-implement — T5 only builds the gate itself).
+implement — T5 only builds the gate itself). The grant→inbound_shares auto-creation trigger, the
+accept→stream trigger, and the periodic TTL-expiry sweep — all three need live wiring (ledger
+sync, peer connections, a running background task) that only exists once M8 T1 assembles the
+full node; T5 ships the state machine and API surface they'll call into.

@@ -13,9 +13,10 @@ use medmesh_application::{
     grant_access, register_study, GrantAccessInput, RegisterStudyInput, WorkflowError,
 };
 use medmesh_core::{
-    CustodianAccessState, FederationPatientId, FederationStudyId, OperationId, OrganizationId,
+    CustodianAccessState, FederationPatientId, FederationStudyId, InboundShareStatus, OperationId,
+    OrganizationId,
 };
-use medmesh_ports::LedgerPort;
+use medmesh_ports::{InboundShareStoreError, InboundShareStorePort, LedgerPort};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -27,6 +28,19 @@ pub struct AdminState {
     /// This node's own organization id — the Custodian for every study it registers.
     pub own_org_id: OrganizationId,
     pub admin_token: Arc<str>,
+    /// Push accept-gate state (M6 T5, ADR-0025).
+    pub inbound_shares: Arc<dyn InboundShareStorePort>,
+}
+
+/// Acting-user attribution (ADR-0032): the node has no session model of its own, so the caller
+/// passes the individual's identity via this header; recorded locally, never on-ledger.
+const ACTING_USER_HEADER: &str = "X-MedMesh-Acting-User";
+
+fn acting_user(headers: &HeaderMap) -> Option<String> {
+    headers
+        .get(ACTING_USER_HEADER)
+        .and_then(|v| v.to_str().ok())
+        .map(str::to_string)
 }
 
 #[derive(Debug, Serialize)]
@@ -223,10 +237,109 @@ async fn post_revoke(
     ))
 }
 
+#[derive(Debug, Serialize)]
+struct InboundShareDto {
+    grant_operation_id: Uuid,
+    federation_study_id: Uuid,
+    from_org: Uuid,
+    status: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    decided_by_user: Option<String>,
+}
+
+fn inbound_share_store_err(e: InboundShareStoreError) -> (StatusCode, Json<ErrorDto>) {
+    let status = match &e {
+        InboundShareStoreError::NotPending(_) => StatusCode::CONFLICT,
+        InboundShareStoreError::NotFound(_) => StatusCode::NOT_FOUND,
+        InboundShareStoreError::Storage(_) => StatusCode::BAD_GATEWAY,
+    };
+    (
+        status,
+        Json(ErrorDto {
+            error: e.to_string(),
+        }),
+    )
+}
+
+/// Shared by accept/reject: transition the row, then return its new state. Streaming (T1-T4's
+/// flow) on accept isn't triggered here -- that needs a live peer connection, which the admin
+/// API's request/response lifecycle doesn't have; wiring "accept -> stream" is M8 T1's job once
+/// the node's full event loop exists (ADR-0037).
+async fn decide_inbound_share(
+    state: &AdminState,
+    grant_operation_id: Uuid,
+    status: InboundShareStatus,
+    decided_by_user: Option<String>,
+) -> Result<InboundShareDto, (StatusCode, Json<ErrorDto>)> {
+    let grant_operation_id = OperationId::from(grant_operation_id);
+    state
+        .inbound_shares
+        .decide(grant_operation_id, status, decided_by_user)
+        .await
+        .map_err(inbound_share_store_err)?;
+
+    let row = state
+        .inbound_shares
+        .get(grant_operation_id)
+        .await
+        .map_err(inbound_share_store_err)?
+        .ok_or_else(|| {
+            inbound_share_store_err(InboundShareStoreError::NotFound(grant_operation_id))
+        })?;
+
+    Ok(InboundShareDto {
+        grant_operation_id: row.grant_operation_id.as_uuid(),
+        federation_study_id: row.federation_study_id.as_uuid(),
+        from_org: row.from_org.as_uuid(),
+        status: row.status.as_str().to_string(),
+        decided_by_user: row.decided_by_user,
+    })
+}
+
+async fn post_inbound_share_accept(
+    State(state): State<AdminState>,
+    headers: HeaderMap,
+    Path(grant_operation_id): Path<Uuid>,
+) -> Result<(StatusCode, Json<InboundShareDto>), (StatusCode, Json<ErrorDto>)> {
+    check_auth(&headers, &state.admin_token)?;
+    let dto = decide_inbound_share(
+        &state,
+        grant_operation_id,
+        InboundShareStatus::Accepted,
+        acting_user(&headers),
+    )
+    .await?;
+    Ok((StatusCode::OK, Json(dto)))
+}
+
+async fn post_inbound_share_reject(
+    State(state): State<AdminState>,
+    headers: HeaderMap,
+    Path(grant_operation_id): Path<Uuid>,
+) -> Result<(StatusCode, Json<InboundShareDto>), (StatusCode, Json<ErrorDto>)> {
+    check_auth(&headers, &state.admin_token)?;
+    let dto = decide_inbound_share(
+        &state,
+        grant_operation_id,
+        InboundShareStatus::Rejected,
+        acting_user(&headers),
+    )
+    .await?;
+    Ok((StatusCode::OK, Json(dto)))
+}
+
 pub fn router(state: AdminState) -> Router {
     Router::new()
         .route("/studies", post(post_studies))
         .route("/studies/:federation_study_id/grants", post(post_grants))
         .route("/grants/:grant_id/revoke", post(post_revoke))
+        .route(
+            "/inbound-shares/:grant_operation_id/accept",
+            post(post_inbound_share_accept),
+        )
+        .route(
+            "/inbound-shares/:grant_operation_id/reject",
+            post(post_inbound_share_reject),
+        )
         .with_state(state)
 }

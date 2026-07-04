@@ -78,3 +78,13 @@ string_enum!(
         Ready => "READY",
     }
 );
+
+string_enum!(
+    /// `inbound_shares.status` (push accept-gate, ADR-0025, M6 T5).
+    InboundShareStatus {
+        PendingAccept => "PENDING_ACCEPT",
+        Accepted => "ACCEPTED",
+        Rejected => "REJECTED",
+        Expired => "EXPIRED",
+    }
+);

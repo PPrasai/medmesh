@@ -71,6 +71,35 @@ paths:
         "202": { description: Revocation accepted and queued, content: { application/json: { schema: { $ref: "#/components/schemas/Grant" } } } }
         "401": { description: Unauthorized, content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
         "404": { description: Unknown/!active grant, content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
+  /inbound-shares/{grantOperationId}/accept:
+    post:
+      summary: Accept a pending inbound push (push accept-gate, ADR-0025, M6 T5)
+      description: >
+        Transitions a PENDING_ACCEPT inbound_shares row to ACCEPTED. Streaming the study is not
+        triggered by this call -- it requires a live peer connection the admin API's
+        request/response lifecycle doesn't have; that wiring lands with M8 T1's full node event
+        loop (ADR-0037). Pass the acting operator via X-MedMesh-Acting-User (ADR-0032).
+      operationId: acceptInboundShare
+      parameters:
+        - { name: grantOperationId, in: path, required: true, schema: { type: string, format: uuid } }
+        - { name: X-MedMesh-Acting-User, in: header, required: false, schema: { type: string } }
+      responses:
+        "200": { description: Accepted, content: { application/json: { schema: { $ref: "#/components/schemas/InboundShare" } } } }
+        "401": { description: Unauthorized, content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
+        "404": { description: Unknown share, content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
+        "409": { description: Already decided (not PENDING_ACCEPT), content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
+  /inbound-shares/{grantOperationId}/reject:
+    post:
+      summary: Reject a pending inbound push (push accept-gate, ADR-0025, M6 T5)
+      operationId: rejectInboundShare
+      parameters:
+        - { name: grantOperationId, in: path, required: true, schema: { type: string, format: uuid } }
+        - { name: X-MedMesh-Acting-User, in: header, required: false, schema: { type: string } }
+      responses:
+        "200": { description: Rejected, content: { application/json: { schema: { $ref: "#/components/schemas/InboundShare" } } } }
+        "401": { description: Unauthorized, content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
+        "404": { description: Unknown share, content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
+        "409": { description: Already decided (not PENDING_ACCEPT), content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
   /transfers:
     get:
       summary: View transfer session status
@@ -147,6 +176,15 @@ components:
         granted_at: { type: string, format: date-time }
         revoked_at: { type: string, format: date-time, nullable: true }
         emergency: { type: boolean, description: "Break-glass grant (ADR-0028)." }
+    InboundShare:
+      type: object
+      required: [grant_operation_id, federation_study_id, from_org, status]
+      properties:
+        grant_operation_id: { type: string, format: uuid }
+        federation_study_id: { type: string, format: uuid }
+        from_org: { type: string, format: uuid }
+        status: { type: string, enum: [PENDING_ACCEPT, ACCEPTED, REJECTED, EXPIRED] }
+        decided_by_user: { type: string, nullable: true, description: "Acting user who accepted/rejected (ADR-0032); null until decided." }
     Transfer:
       type: object
       required: [transfer_id, federation_study_id, status, bytes_transferred]
