@@ -86,7 +86,11 @@ CREATE TABLE transfer_sessions (
   from_peer           TEXT NOT NULL,
   to_peer             TEXT NOT NULL,
   direction           TEXT NOT NULL CHECK (direction IN ('OUTBOUND','INBOUND')),
-  status              TEXT NOT NULL CHECK (status IN ('PENDING','IN_PROGRESS','COMPLETED','FAILED')),
+  status              TEXT NOT NULL CHECK (status IN ('PENDING','IN_PROGRESS','COMPLETED','FAILED','ABORTED')),
+                                                    -- ABORTED = a revoke/suspension cancelled an in-flight
+                                                    -- stream (CONSOLE_design.md §10.3/§10.8); partial spool
+                                                    -- is GC'd, never imported. Trigger wiring lands with
+                                                    -- M8's live event loop (same pattern as ADR-0037).
   negotiated_chunk_size INTEGER NOT NULL,         -- per-session, within config [min,max] (ADR-0009)
   bytes_transferred   INTEGER NOT NULL DEFAULT 0,
   total_bytes         INTEGER,
@@ -206,7 +210,11 @@ CREATE TABLE inbound_shares (
   grant_operation_id    TEXT PRIMARY KEY,         -- the AccessGranted being offered
   federation_study_id   TEXT NOT NULL REFERENCES studies(federation_study_id),
   from_org              TEXT NOT NULL REFERENCES organizations(organization_id),
-  status                TEXT NOT NULL CHECK (status IN ('PENDING_ACCEPT','ACCEPTED','REJECTED','EXPIRED')),
+  status                TEXT NOT NULL CHECK (status IN ('PENDING_ACCEPT','ACCEPTED','REJECTED','EXPIRED','WITHDRAWN')),
+                                                    -- WITHDRAWN = the custodian revoked the offered push
+                                                    -- while still PENDING_ACCEPT (CONSOLE_design.md §10.3).
+                                                    -- Endpoint + trigger wiring land with M8's live wiring,
+                                                    -- same pattern as accept/reject (M6 T5).
   expires_at            TEXT,                     -- push TTL (ADR-0025, config sharing.push_accept_ttl_ms)
   decided_by_user       TEXT,                     -- acting user (ADR-0032)
   created_at            TEXT NOT NULL

@@ -109,3 +109,36 @@ implement — T5 only builds the gate itself). The grant→inbound_shares auto-c
 accept→stream trigger, and the periodic TTL-expiry sweep — all three need live wiring (ledger
 sync, peer connections, a running background task) that only exists once M8 T1 assembles the
 full node; T5 ships the state machine and API surface they'll call into.
+
+## Discovered gaps (Console-track design pass, `CONSOLE_design.md` §10) — schema-ready, wiring is M8
+A design-discovery pass surfaced state-machine completeness gaps in this milestone's tables.
+Schema and plan are updated now (contracts before prose); the actual triggering logic needs live
+peer/event-loop wiring that only exists once M8 T1 assembles the full node — same reasoning as
+the auto-creation/accept→stream/TTL-sweep gaps above, not new scope creep into this plan:
+- **`inbound_shares.WITHDRAWN`** (§10.3): the custodian revokes an offered push still
+  `PENDING_ACCEPT`. Added to `db_schema.sql`'s CHECK constraint. Needs a new P2P command (the
+  custodian's node has no local `inbound_shares` row to `decide()` on directly — that row lives
+  on the *consumer's* node, so withdrawing it requires a message from custodian to consumer, not
+  just another admin-API call like accept/reject). Vocabulary + wiring: M8.
+- **`transfer_sessions.ABORTED`** (§10.3/§10.8): a revoke/suspension arriving mid-stream cancels
+  an in-flight transfer; the partial spool file is garbage-collected, never imported (handoff
+  §5's "suspension-cancels-in-flight"). Added to `db_schema.sql`'s CHECK constraint. Needs the
+  live event loop to actually observe a revoke while a transfer is in progress: M8.
+- **Consumer receive-and-link workflow** (§10.9): a study arrives for an FPID with no local
+  `patients` row. Whether the consumer mints an FPID-only `patients` row (pending an operator
+  linking `local_patient_id` later) or holds the study unlinked needs a decision — this is
+  `RequestGate.g` in the sign-off list (see `decisions.md`'s newly-proposed ADRs); not decided or
+  built here.
+- **Custodian PACS-side deletion cascade** (§10.8): a study deleted from the custodian's own PACS
+  while grants are still active leaves dangling `access_grants` rows with nothing to serve. No
+  detection mechanism exists yet (would need a PACS-side existence check, likely during ledger
+  sync or a periodic reconciliation pass) — M6/M7 territory once PACS polling and ledger sync
+  both exist; tracked here so it isn't silently missed.
+- **Consumer-side auto-removal observability** (§10.8): today, if a managed copy is auto-removed
+  on revoke, nothing records it locally beyond the state transition itself
+  (`ConsumerAccessState::DeletePending -> Deleted`, `access_lifecycle.vectors.json`). The
+  transition is already correct; what's missing is a corresponding **local audit/observable
+  event** (not a silent disappearance from the consumer operator/auditor's point of view) —
+  add a `LocalAuditEvent` entry (`events.schema.json`) and emit it from the same code path that
+  performs the removal, once that removal is actually implemented (M8, since it needs a live
+  revoke arriving over the wire, same precondition as `ABORTED` above).

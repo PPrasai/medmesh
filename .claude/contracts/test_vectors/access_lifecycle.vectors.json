@@ -10,7 +10,8 @@
     { "name": "deletion ack moves REVOKED -> DELETED", "from": "REVOKED", "on": "DeletionAcknowledged", "expect": { "to": "DELETED" } },
     { "name": "rejects revoke before any grant", "from": "NOT_SHARED", "on": "RevokeAccess", "expect": { "rejected": true, "reason": "no_active_grant" } },
     { "name": "rejects transfer completion before grant", "from": "NOT_SHARED", "on": "TransferCompleted", "expect": { "rejected": true, "reason": "no_active_grant" } },
-    { "name": "rejects double deletion (DELETED is terminal)", "from": "DELETED", "on": "DeletionAcknowledged", "expect": { "rejected": true, "reason": "terminal_state" } }
+    { "name": "rejects double deletion (DELETED is terminal)", "from": "DELETED", "on": "DeletionAcknowledged", "expect": { "rejected": true, "reason": "terminal_state" } },
+    { "name": "re-grant loop: a fresh grant after deletion moves DELETED -> GRANTED (CONSOLE_design.md §10.3)", "from": "DELETED", "on": "GrantAccess", "expect": { "to": "GRANTED" } }
   ],
   "consumer_cases": [
     { "name": "request/grant moves NO_ACCESS -> PENDING_TRANSFER", "from": "NO_ACCESS", "on": "AccessGranted", "expect": { "to": "PENDING_TRANSFER" } },

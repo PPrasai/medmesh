@@ -66,6 +66,10 @@ pub fn custodian_transition(
         (Granted, TransferCompleted) => Ok(Active),
         (Active, RevokeAccess) => Ok(Revoked),
         (Revoked, DeletionAcknowledged) => Ok(Deleted),
+        // Re-grant loop (CONSOLE_design.md §10.3): DELETED is terminal only for a repeated
+        // DeletionAcknowledged, not for the custodian sharing again later -- a fresh grant must
+        // still go through GRANTED -> ACTIVE via its own TransferCompleted, same as any grant.
+        (Deleted, GrantAccess) => Ok(Granted),
         (Deleted, DeletionAcknowledged) => Err(TransitionRejection::TerminalState),
         (NotShared, RevokeAccess) | (NotShared, TransferCompleted) => {
             Err(TransitionRejection::NoActiveGrant)
