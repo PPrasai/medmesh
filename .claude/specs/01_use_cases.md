@@ -164,7 +164,9 @@ orderings supported; transfer gated on an active grant).
 ## UC-15 — Pull with patient matching  ★
 - **Actor:** Consumer operator (identified pull), Custodian operator.
 - **Trigger:** Consumer sends a pull request carrying a national ID or demographics (peer-to-peer,
-  never on-ledger, ADR-0024) plus a reason-for-access.
+  never on-ledger, ADR-0024) plus a reason-for-access. The demographics ride a typed contract,
+  `contracts/schemas/patient_matching_payload.schema.json` (name, date of birth, sex, optional
+  `(assigning_authority, value)` national ID, ADR-0041) — never a free-form/untyped payload.
 - **Flow:** Custodian operator matches the incoming request to a local patient — deterministically
   if a national/regional ID is present, otherwise by manual confirmation of demographics
   (ADR-0023). On match, the Custodian grants (or a clinician is routed the request); transfer
@@ -173,7 +175,9 @@ orderings supported; transfer gated on an active grant).
   reason-for-access is recorded locally (`access_requests.reason_for_access`); no demographics or
   national ID ever appear in an on-ledger event.
 - **Proven by:** FPID matching cases (authored with the FPID bounded refactor + M6) + a PHI-firewall
-  assertion on the resulting ledger event.
+  assertion on the resulting ledger event + a schema-conformance test loading
+  `patient_matching_payload.schema.json` against valid/invalid matching payloads (authored with
+  the M6/M7 milestone that implements the identified-pull flow for real).
 
 ## UC-16 — Follow the chain  ★
 - **Actor:** Consumer operator holding a Federation Patient ID.

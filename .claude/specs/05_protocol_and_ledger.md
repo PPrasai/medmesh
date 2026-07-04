@@ -196,7 +196,11 @@ The DICOM payload and any patient-matching data (demographics, national ID) trav
 The ledger carries **opaque** values only: FPID, `federation_study_id`, org ids, event types,
 timestamps, hashes, signatures, and merge mappings (`alias_patient_id → canonical_patient_id`).
 This is §10's PHI firewall, restated for the patient-identity/merge additions: nothing in §14, §16,
-or §17 below weakens it.
+or §17 below weakens it. An identified pull's matching demographics are a typed contract,
+`contracts/schemas/patient_matching_payload.schema.json` (name, date of birth, sex, and an
+optional `(assigning_authority, value)` national ID pair, ADR-0041) — one of exactly two
+documented exceptions to the envelope's blanket PHI prohibition (the other being merge evidence,
+§17), both peer-to-peer only and never mirrored on-ledger.
 
 ### 16. Chain discovery (ADR-0026)
 

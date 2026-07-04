@@ -1,0 +1,34 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://medmesh.dev/contracts/patient_matching_payload.schema.json",
+  "title": "MedMesh P2P patient-matching payload (identified pull, UC-15)",
+  "description": "Demographics carried peer-to-peer alongside an identified pull's RequestTransfer command, so the custodian operator can match the request to a local patient record (ADR-0023). This is one of the two documented, scoped exceptions to message_envelope.schema.json's general 'payload MUST NOT contain PHI' rule (the other being merge_session.schema.json) -- this payload NEVER appears in any on-ledger event (ADR-0024, ADR-0041) and NEVER travels except peer-to-peer.",
+  "$defs": {
+    "NationalId": {
+      "type": "object",
+      "description": "assigning_authority + value pair (ADR-0041); both required together -- mirrors db_schema.sql patients.national_id_* and IHE XCPD's identifier+assigning-authority pattern. Absence means no national/regional identifier is available for this request.",
+      "additionalProperties": false,
+      "required": ["assigning_authority", "value"],
+      "properties": {
+        "assigning_authority": { "type": "string", "minLength": 1, "description": "The issuing scheme/jurisdiction, e.g. a country or regional health-ID authority name." },
+        "value": { "type": "string", "minLength": 1 }
+      }
+    },
+
+    "PatientMatchingPayload": {
+      "type": "object",
+      "description": "Minimal demographic set for matching an incoming identified pull to a local patient record. Deterministic when national_id is present; otherwise the custodian operator manually confirms from name/date_of_birth/sex (ADR-0023) -- never silent or automatic.",
+      "additionalProperties": false,
+      "required": ["name", "date_of_birth", "sex"],
+      "properties": {
+        "name": { "type": "string", "minLength": 1, "description": "Patient's full name as known to the requesting org." },
+        "date_of_birth": { "type": "string", "format": "date" },
+        "sex": { "type": "string", "enum": ["M", "F", "O", "U"], "description": "Administrative sex; U = unknown/unspecified." },
+        "national_id": {
+          "oneOf": [{ "$ref": "#/$defs/NationalId" }, { "type": "null" }],
+          "description": "Omit/null when no national/regional identifier is available -- falls back to manual demographic confirmation (ADR-0023)."
+        }
+      }
+    }
+  }
+}

@@ -41,7 +41,7 @@
     "sequence_number": { "type": "integer", "minimum": 0, "description": "Monotonically increasing per sender_node_id; a stale/equal value is rejected." },
     "sender_node_id": { "type": "string", "format": "uuid" },
     "timestamp": { "type": "string", "format": "date-time" },
-    "payload": { "type": "object", "description": "Message-type-specific body; validated against the matching schema in events.schema.json where applicable. MUST NOT contain PHI." },
+    "payload": { "type": "object", "description": "Message-type-specific body; validated against the matching schema in events.schema.json where applicable. MUST NOT contain PHI, with exactly two documented, scoped exceptions carried peer-to-peer only and never mirrored on-ledger (ADR-0024): merge evidence on RequestMerge/AcceptMerge/RejectMerge (merge_session.schema.json, ADR-0027) and patient-matching demographics on an identified pull's RequestTransfer (patient_matching_payload.schema.json, ADR-0023/ADR-0041). No other message_type's payload may carry PHI." },
     "signature": { "type": "string", "pattern": "^[0-9a-f]{128}$", "description": "Ed25519 over the canonical encoding of all other fields, by the sender node identity key (ADR-0011)." }
   }
 }
