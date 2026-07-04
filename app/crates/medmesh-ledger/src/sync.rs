@@ -26,7 +26,8 @@ impl SubstrateLedger {
     /// The current finalized block's hash, hex-encoded (`0x...`) -- the cursor value
     /// `LedgerSyncPort::advance_cursor` persists (UC-8).
     pub async fn finalized_block_hash(&self) -> Result<String, LedgerError> {
-        let block = self.client.blocks().at_latest().await.map_err(|e| {
+        let client = self.client_handle().await?;
+        let block = client.blocks().at_latest().await.map_err(|e| {
             tracing::error!(error = %e, "failed to fetch the latest finalized block");
             LedgerError::Unavailable
         })?;
@@ -40,7 +41,8 @@ impl SubstrateLedger {
         block_hash_hex: &str,
     ) -> Result<Vec<LedgerBlockEvent>, LedgerError> {
         let hash = parse_block_hash(block_hash_hex)?;
-        let block = self.client.blocks().at(hash).await.map_err(|e| {
+        let client = self.client_handle().await?;
+        let block = client.blocks().at(hash).await.map_err(|e| {
             tracing::error!(error = %e, block_hash_hex, "failed to fetch block");
             LedgerError::Unavailable
         })?;

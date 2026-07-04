@@ -15,6 +15,9 @@
 mod membership;
 mod sync;
 
+use std::sync::Arc;
+use std::time::Duration;
+
 use async_trait::async_trait;
 use ed25519_dalek::{Signer, SigningKey};
 use medmesh_core::{OnLedgerEventPayload, OperationId, PatientMergedPayload};
@@ -23,8 +26,12 @@ use parity_scale_codec::Encode;
 use subxt::dynamic::Value;
 use subxt::{OnlineClient, SubstrateConfig};
 use subxt_signer::sr25519::dev;
+use tokio::sync::RwLock;
 
 pub use sync::{subscribe_finalized_blocks, LedgerBlockEvent};
+
+/// How often `connect_in_background`'s reconnect loop retries a disconnected chain (UC-9).
+const RECONNECT_INTERVAL: Duration = Duration::from_secs(5);
 
 /// Bridges `medmesh-core`'s UUID newtypes to the pallet's raw-byte `MedMeshId` ([u8; 16]).
 fn id16(uuid: uuid::Uuid) -> [u8; 16] {
@@ -50,7 +57,8 @@ fn decode_hex_fixed<const N: usize>(s: &str) -> Result<[u8; N], LedgerError> {
 }
 
 pub struct SubstrateLedger {
-    client: OnlineClient<SubstrateConfig>,
+    url: String,
+    client: RwLock<Option<OnlineClient<SubstrateConfig>>>,
     /// This node's org Ed25519 keypair (ADR-0011) -- signs the embedded event content, never
     /// the extrinsic's outer origin.
     org_signing_key: SigningKey,
@@ -58,7 +66,9 @@ pub struct SubstrateLedger {
 
 impl SubstrateLedger {
     /// Connects to a running `pallet-medmesh-ledger` node's WS RPC endpoint (e.g.
-    /// `ws://localhost:9944`).
+    /// `ws://localhost:9944`) right now -- fails if it isn't reachable yet. For a node's
+    /// composition root, prefer `connect_in_background` (UC-9: startup must not block on the
+    /// consortium chain being up).
     pub async fn connect(url: &str, org_signing_key: SigningKey) -> Result<Self, LedgerError> {
         let client = OnlineClient::<SubstrateConfig>::from_url(url)
             .await
@@ -67,13 +77,58 @@ impl SubstrateLedger {
                 LedgerError::Unavailable
             })?;
         Ok(Self {
-            client,
+            url: url.to_string(),
+            client: RwLock::new(Some(client)),
             org_signing_key,
         })
     }
 
+    /// Never fails: if `url` isn't reachable yet (or drops later), this starts/goes
+    /// disconnected (`is_available() == false`, every write returns `LedgerError::Unavailable`)
+    /// and a background task keeps retrying every `RECONNECT_INTERVAL` until it reconnects.
+    /// Callers already gate ledger *writes* on `is_available()`
+    /// (`medmesh_application::submit_or_queue`, UC-9), so a node must be able to finish booting
+    /// and keep serving local reads even when the consortium chain is down.
+    pub fn connect_in_background(url: String, org_signing_key: SigningKey) -> Arc<Self> {
+        let ledger = Arc::new(Self {
+            url,
+            client: RwLock::new(None),
+            org_signing_key,
+        });
+        tokio::spawn(reconnect_loop(ledger.clone()));
+        ledger
+    }
+
+    /// The current live client, if connected. `Unavailable` (never a panic/hang) when the
+    /// chain is down -- every `LedgerPort` method routes through this.
+    async fn client_handle(&self) -> Result<OnlineClient<SubstrateConfig>, LedgerError> {
+        self.client
+            .read()
+            .await
+            .clone()
+            .ok_or(LedgerError::Unavailable)
+    }
+
     fn sign(&self, message: &[u8]) -> [u8; 64] {
         self.org_signing_key.sign(message).to_bytes()
+    }
+}
+
+async fn reconnect_loop(ledger: Arc<SubstrateLedger>) {
+    loop {
+        let disconnected = ledger.client.read().await.is_none();
+        if disconnected {
+            match OnlineClient::<SubstrateConfig>::from_url(&ledger.url).await {
+                Ok(client) => {
+                    tracing::info!(url = %ledger.url, "connected to the consortium ledger");
+                    *ledger.client.write().await = Some(client);
+                }
+                Err(e) => {
+                    tracing::error!(error = %e, url = %ledger.url, "consortium ledger unreachable, will retry");
+                }
+            }
+        }
+        tokio::time::sleep(RECONNECT_INTERVAL).await;
     }
 }
 
@@ -219,7 +274,8 @@ impl LedgerPort for SubstrateLedger {
             }
         };
 
-        submit_and_wait(&self.client, &tx).await
+        let client = self.client_handle().await?;
+        submit_and_wait(&client, &tx).await
     }
 
     async fn submit_patient_merge(&self, event: PatientMergedPayload) -> Result<(), LedgerError> {
@@ -248,7 +304,8 @@ impl LedgerPort for SubstrateLedger {
                 Value::from_bytes(counterparty_sig),
             ],
         );
-        submit_and_wait(&self.client, &tx).await
+        let client = self.client_handle().await?;
+        submit_and_wait(&client, &tx).await
     }
 
     async fn is_submitted(&self, operation_id: OperationId) -> bool {
@@ -258,14 +315,28 @@ impl LedgerPort for SubstrateLedger {
             "SeenOperationIds",
             vec![Value::from_bytes(op)],
         );
-        let Ok(storage) = self.client.storage().at_latest().await else {
+        let Ok(client) = self.client_handle().await else {
+            return false;
+        };
+        let Ok(storage) = client.storage().at_latest().await else {
             return false;
         };
         matches!(storage.fetch(&addr).await, Ok(Some(_)))
     }
 
+    /// A live check, not just "did we ever connect": actively probes the cached client and
+    /// drops it (so `reconnect_loop` retries) the moment a call fails, rather than reporting
+    /// stale liveness until some unrelated write happens to notice the chain is gone.
     async fn is_available(&self) -> bool {
-        self.client.blocks().at_latest().await.is_ok()
+        let Some(client) = self.client.read().await.clone() else {
+            return false;
+        };
+        if client.blocks().at_latest().await.is_ok() {
+            true
+        } else {
+            *self.client.write().await = None;
+            false
+        }
     }
 }
 

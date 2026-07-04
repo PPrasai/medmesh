@@ -21,7 +21,10 @@ impl MembershipPort for SubstrateLedger {
         let org_id = *org.as_uuid().as_bytes();
         let addr =
             subxt::dynamic::storage("MedMeshLedger", "Members", vec![Value::from_bytes(org_id)]);
-        let Ok(storage) = self.client.storage().at_latest().await else {
+        let Ok(client) = self.client_handle().await else {
+            return false;
+        };
+        let Ok(storage) = client.storage().at_latest().await else {
             return false;
         };
         let Ok(Some(member_info)) = storage.fetch(&addr).await else {

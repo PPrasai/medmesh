@@ -1,7 +1,7 @@
 //! `GET /health` — unauthenticated per ADR-0012, bound separately from the mutating API
 //! surface. Matches `openapi/admin_api.yaml`'s `Health` schema exactly.
 
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::Arc;
 
 use axum::extract::State;
@@ -11,15 +11,19 @@ use medmesh_core::NodeMode;
 use serde::Serialize;
 
 /// The node's current health snapshot. `peers` is a live count (M2 T4: `medmesh-node` updates
-/// it as `medmesh-transport` connects/disconnects peers); `orthanc`/`ledger` stay down until
-/// their adapters land in later milestones. `mode` is derived from `peers` at request time:
-/// `LOCAL_ONLY` with none connected, `READY` with at least one (`STARTING` never applies once
-/// this router is serving requests).
+/// it as `medmesh-transport` connects/disconnects peers); `ledger_up` is a live flag
+/// (`medmesh-node`'s UC-9 background poll of `LedgerPort::is_available`); `orthanc_up` stays
+/// down until the PACS adapter lands. `mode` is derived from `peers` only (not `ledger_up`,
+/// per M2's existing contract): `LOCAL_ONLY` with none connected, `READY` with at least one
+/// (`STARTING` never applies once this router is serving requests). Whether the federation
+/// mode should ALSO fold in ledger reachability is `01_use_cases.md` UC-9's still-open
+/// question -- deliberately not decided here, since it would flip every existing peers-only
+/// health assertion.
 #[derive(Debug, Clone)]
 pub struct HealthState {
     pub peers: Arc<AtomicU32>,
     pub orthanc_up: bool,
-    pub ledger_up: bool,
+    pub ledger_up: Arc<AtomicBool>,
 }
 
 #[derive(Debug, Serialize)]
@@ -40,7 +44,11 @@ impl From<&HealthState> for HealthResponse {
                 NodeMode::LocalOnly
             },
             orthanc: if state.orthanc_up { "up" } else { "down" },
-            ledger: if state.ledger_up { "up" } else { "down" },
+            ledger: if state.ledger_up.load(Ordering::Relaxed) {
+                "up"
+            } else {
+                "down"
+            },
             peers,
         }
     }

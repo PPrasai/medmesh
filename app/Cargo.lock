@@ -2949,6 +2949,7 @@ dependencies = [
  "async-trait",
  "axum",
  "chrono",
+ "ed25519-dalek",
  "futures",
  "libp2p",
  "medmesh-api",

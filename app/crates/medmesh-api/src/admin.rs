@@ -16,7 +16,7 @@ use medmesh_core::{
     CustodianAccessState, FederationPatientId, FederationStudyId, InboundShareStatus, OperationId,
     OrganizationId,
 };
-use medmesh_ports::{InboundShareStoreError, InboundShareStorePort, LedgerPort};
+use medmesh_ports::{InboundShareStoreError, InboundShareStorePort, LedgerPort, OutboxPort};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -25,6 +25,9 @@ use uuid::Uuid;
 #[derive(Clone)]
 pub struct AdminState {
     pub ledger: Arc<dyn LedgerPort>,
+    /// Queues a ledger write as a `pending_operations` row when `ledger` is unavailable
+    /// (UC-9) instead of failing the whole request.
+    pub outbox: Arc<dyn OutboxPort>,
     /// This node's own organization id — the Custodian for every study it registers.
     pub own_org_id: OrganizationId,
     pub admin_token: Arc<str>,
@@ -128,6 +131,7 @@ async fn post_studies(
         .unwrap_or_else(FederationPatientId::new_v4);
     register_study(
         state.ledger.as_ref(),
+        state.outbox.as_ref(),
         RegisterStudyInput {
             operation_id: OperationId::new_v4(),
             federation_study_id,
@@ -191,6 +195,7 @@ async fn post_grants(
     // look this up instead of assuming it.
     grant_access(
         state.ledger.as_ref(),
+        state.outbox.as_ref(),
         CustodianAccessState::NotShared,
         GrantAccessInput {
             operation_id,

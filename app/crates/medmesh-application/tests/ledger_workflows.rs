@@ -9,17 +9,19 @@ use medmesh_application::{
 use medmesh_core::{
     CustodianAccessState, FederationPatientId, FederationStudyId, OperationId, OrganizationId,
 };
-use medmesh_ports::mocks::MockLedger;
+use medmesh_ports::mocks::{MockLedger, MockOutbox};
 
 #[tokio::test]
 async fn grant_then_revoke_enforces_the_state_machine_and_submits_correct_writers() {
     let ledger = MockLedger::new();
+    let outbox = MockOutbox::new();
     let study_id = FederationStudyId::new_v4();
     let custodian = OrganizationId::new_v4();
     let consumer = OrganizationId::new_v4();
 
     register_study(
         &ledger,
+        &outbox,
         RegisterStudyInput {
             operation_id: OperationId::new_v4(),
             federation_study_id: study_id,
@@ -31,8 +33,9 @@ async fn grant_then_revoke_enforces_the_state_machine_and_submits_correct_writer
     .expect("register succeeds");
 
     let grant_op_id = OperationId::new_v4();
-    let state = grant_access(
+    let (state, _) = grant_access(
         &ledger,
+        &outbox,
         CustodianAccessState::NotShared,
         GrantAccessInput {
             operation_id: grant_op_id,
@@ -52,6 +55,7 @@ async fn grant_then_revoke_enforces_the_state_machine_and_submits_correct_writer
     // exists in T3's scope) must be rejected — the state machine only allows ACTIVE -> REVOKED.
     let rejected = revoke_access(
         &ledger,
+        &outbox,
         CustodianAccessState::Granted,
         RevokeAccessInput {
             operation_id: OperationId::new_v4(),
@@ -65,8 +69,9 @@ async fn grant_then_revoke_enforces_the_state_machine_and_submits_correct_writer
     assert!(matches!(rejected, Err(WorkflowError::InvalidTransition(_))));
 
     // From ACTIVE (reached in practice once M6/M7 commit TransferCompleted), revoke succeeds.
-    let state = revoke_access(
+    let (state, _) = revoke_access(
         &ledger,
+        &outbox,
         CustodianAccessState::Active,
         RevokeAccessInput {
             operation_id: OperationId::new_v4(),
@@ -91,6 +96,7 @@ async fn grant_then_revoke_enforces_the_state_machine_and_submits_correct_writer
 #[tokio::test]
 async fn duplicate_grant_command_is_idempotent_at_the_ledger() {
     let ledger = MockLedger::new();
+    let outbox = MockOutbox::new();
     let study_id = FederationStudyId::new_v4();
     let custodian = OrganizationId::new_v4();
     let consumer = OrganizationId::new_v4();
@@ -106,7 +112,7 @@ async fn duplicate_grant_command_is_idempotent_at_the_ledger() {
         reason_for_access_hash: None,
     };
 
-    grant_access(&ledger, CustodianAccessState::NotShared, input())
+    grant_access(&ledger, &outbox, CustodianAccessState::NotShared, input())
         .await
         .expect("first grant succeeds");
 
@@ -114,7 +120,7 @@ async fn duplicate_grant_command_is_idempotent_at_the_ledger() {
     // yet, so it still believes NOT_SHARED) reaches the workflow with the same operation_id.
     // The state machine alone can't catch this — it's the ledger's own uniqueness constraint
     // that must stop the duplicate.
-    let second = grant_access(&ledger, CustodianAccessState::NotShared, input()).await;
+    let second = grant_access(&ledger, &outbox, CustodianAccessState::NotShared, input()).await;
     assert!(
         matches!(second, Err(WorkflowError::Ledger(_))),
         "the ledger itself must reject the duplicate operation_id, got {second:?}"
@@ -130,11 +136,13 @@ async fn duplicate_grant_command_is_idempotent_at_the_ledger() {
 #[tokio::test]
 async fn deletion_ack_moves_revoked_to_deleted() {
     let ledger = MockLedger::new();
+    let outbox = MockOutbox::new();
     let study_id = FederationStudyId::new_v4();
     let consumer = OrganizationId::new_v4();
 
-    let state = medmesh_application::acknowledge_deletion(
+    let (state, _) = medmesh_application::acknowledge_deletion(
         &ledger,
+        &outbox,
         CustodianAccessState::Revoked,
         medmesh_application::DeletionAckInput {
             operation_id: OperationId::new_v4(),

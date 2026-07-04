@@ -28,6 +28,7 @@ sqlx.workspace = true
 libp2p.workspace = true
 async-trait.workspace = true
 futures.workspace = true
+ed25519-dalek.workspace = true
 
 [dev-dependencies]
 serde_json.workspace = true

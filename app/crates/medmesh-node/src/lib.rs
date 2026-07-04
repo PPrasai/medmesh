@@ -5,8 +5,9 @@ mod identity;
 mod membership;
 
 use std::collections::HashSet;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::Arc;
+use std::time::Duration;
 
 use anyhow::Context;
 use futures::StreamExt;
@@ -15,7 +16,8 @@ use libp2p::swarm::SwarmEvent;
 use libp2p::{Multiaddr, PeerId};
 use medmesh_config::{LogFormat, LogLevel, Networking, Observability, RawConfig};
 use medmesh_core::NodeId;
-use medmesh_ports::TransportEvent;
+use medmesh_ledger::SubstrateLedger;
+use medmesh_ports::{LedgerPort, TransportEvent};
 use medmesh_transport::{
     run_node, Libp2pTransport, LifecycleContext, LocalIdentity, OutboundCommand,
 };
@@ -24,6 +26,10 @@ use tokio::sync::{broadcast, mpsc, Notify};
 use tokio::task::JoinHandle;
 
 use membership::ProvisionalMembership;
+
+/// How often the UC-9 background task polls the ledger's reachability and, once reachable,
+/// drains anything `pending_operations` queued while it was down.
+const LEDGER_POLL_INTERVAL: Duration = Duration::from_secs(5);
 
 /// A fully booted node: the open storage pool, the node's libp2p identity + actual bound
 /// listen addresses (so another node's config can bootstrap from this one), and the running
@@ -124,10 +130,28 @@ pub async fn bootstrap(config: &RawConfig) -> anyhow::Result<BootedNode> {
         });
     }
 
+    let org_signing_key = identity::load_org_signing_key(&config.node_identity)
+        .context("failed to materialize org signing key")?;
+    // Never blocks on the consortium chain being reachable right now (UC-9): a node must
+    // finish booting and keep serving local reads/writes even during a ledger outage. Writes
+    // route through `submit_or_queue`, which checks `is_available()` itself.
+    let ledger: Arc<dyn LedgerPort> =
+        SubstrateLedger::connect_in_background(config.ledger.ws_url.clone(), org_signing_key);
+    let outbox: Arc<dyn medmesh_ports::OutboxPort> =
+        Arc::new(medmesh_storage::SqliteOutbox::new(db.clone()));
+    let idempotency_store = Arc::new(medmesh_storage::SqliteIdempotencyStore::new(db.clone()));
+    let ledger_up = Arc::new(AtomicBool::new(false));
+    spawn_ledger_reconciler(
+        ledger.clone(),
+        outbox.clone(),
+        idempotency_store,
+        ledger_up.clone(),
+    );
+
     let health_state = medmesh_api::HealthState {
         peers,
         orthanc_up: false,
-        ledger_up: false,
+        ledger_up,
     };
 
     let admin_token = std::env::var(&config.admin_api.token_source.env_var).with_context(|| {
@@ -137,9 +161,8 @@ pub async fn bootstrap(config: &RawConfig) -> anyhow::Result<BootedNode> {
         )
     })?;
     let admin_state = medmesh_api::AdminState {
-        // No real LedgerPort adapter exists yet (M7); the admin API drives the same
-        // provisional mock every M4 workflow test uses until then.
-        ledger: Arc::new(medmesh_ports::mocks::MockLedger::new()),
+        ledger,
+        outbox,
         own_org_id: config.node_identity.organization_id,
         admin_token: Arc::from(admin_token.as_str()),
         inbound_shares: Arc::new(medmesh_storage::SqliteInboundShareStore::new(db.clone())),
@@ -166,6 +189,37 @@ pub async fn bootstrap(config: &RawConfig) -> anyhow::Result<BootedNode> {
         transport,
         server_task,
     })
+}
+
+/// UC-9's recovery half: polls `ledger.is_available()` (which itself drives
+/// `SubstrateLedger`'s reconnect loop, `medmesh-ledger`) and publishes the live result to
+/// `/health`; whenever the ledger is reachable, drains anything `pending_operations` queued
+/// while it was down. `drain_pending` is idempotent (guarded by the idempotency store), so
+/// polling on a fixed interval rather than edge-triggering the transition is simple and safe.
+fn spawn_ledger_reconciler(
+    ledger: Arc<dyn LedgerPort>,
+    outbox: Arc<dyn medmesh_ports::OutboxPort>,
+    idempotency_store: Arc<medmesh_storage::SqliteIdempotencyStore>,
+    ledger_up: Arc<AtomicBool>,
+) {
+    tokio::spawn(async move {
+        loop {
+            let available = ledger.is_available().await;
+            ledger_up.store(available, Ordering::Relaxed);
+            if available {
+                if let Err(e) = medmesh_application::drain_pending(
+                    ledger.as_ref(),
+                    outbox.as_ref(),
+                    idempotency_store.as_ref(),
+                )
+                .await
+                {
+                    tracing::error!(error = %e, "failed to drain pending_operations against the consortium ledger");
+                }
+            }
+            tokio::time::sleep(LEDGER_POLL_INTERVAL).await;
+        }
+    });
 }
 
 /// Maintains the live connected-peer count from the transport's event stream. A `HashSet`

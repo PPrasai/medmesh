@@ -2,22 +2,24 @@
 //! Register, Grant, Revoke, DeletionAck — each enforcing the access lifecycle state machine
 //! (`medmesh_core::custodian_transition`/`consumer_transition`) before submitting the
 //! corresponding on-ledger event with the correct writer (`05_protocol_and_ledger.md` §8).
-//! Each is a single ledger submission — no saga/outbox needed here; T4 wraps these with
-//! PENDING_LEDGER queueing for when the ledger is unavailable.
+//! T4/UC-9 wraps each submission with `submit_or_queue` so a ledger outage queues the event
+//! (`pending_operations`, drained later) instead of failing the whole workflow.
 
 use medmesh_core::{
     custodian_transition, CustodianAccessState, CustodianEvent, FederationPatientId,
     FederationStudyId, LedgerEventBase, OnLedgerEventPayload, OperationId, OrganizationId,
     TransitionRejection,
 };
-use medmesh_ports::LedgerPort;
+use medmesh_ports::{LedgerPort, OutboxPort};
+
+use crate::pending_ledger::{submit_or_queue, PendingLedgerError, SubmitOutcome};
 
 #[derive(Debug, thiserror::Error)]
 pub enum WorkflowError {
     #[error("invalid access lifecycle transition: {0}")]
     InvalidTransition(#[from] TransitionRejection),
     #[error("ledger submission failed: {0}")]
-    Ledger(#[from] medmesh_ports::LedgerError),
+    Ledger(#[from] PendingLedgerError),
 }
 
 fn base(
@@ -62,8 +64,9 @@ pub struct RegisterStudyInput {
 /// (`05_protocol_and_ledger.md` §5). No prior state to enforce — registration is always valid.
 pub async fn register_study(
     ledger: &dyn LedgerPort,
+    outbox: &dyn OutboxPort,
     input: RegisterStudyInput,
-) -> Result<(), WorkflowError> {
+) -> Result<SubmitOutcome, WorkflowError> {
     let event = OnLedgerEventPayload::StudyRegistered {
         base: base(
             input.operation_id,
@@ -72,8 +75,7 @@ pub async fn register_study(
         ),
         federation_patient_id: input.federation_patient_id,
     };
-    ledger.submit(event).await?;
-    Ok(())
+    Ok(submit_or_queue(ledger, outbox, "StudyRegistered", event).await?)
 }
 
 pub struct GrantAccessInput {
@@ -92,9 +94,10 @@ pub struct GrantAccessInput {
 /// The Custodian commits `AccessGranted`, moving the custodian view `NOT_SHARED -> GRANTED`.
 pub async fn grant_access(
     ledger: &dyn LedgerPort,
+    outbox: &dyn OutboxPort,
     current_state: CustodianAccessState,
     input: GrantAccessInput,
-) -> Result<CustodianAccessState, WorkflowError> {
+) -> Result<(CustodianAccessState, SubmitOutcome), WorkflowError> {
     let next_state = custodian_transition(current_state, CustodianEvent::GrantAccess)?;
     let event = OnLedgerEventPayload::AccessGranted {
         base: base(
@@ -107,8 +110,8 @@ pub async fn grant_access(
         emergency: input.emergency,
         reason_for_access_hash: input.reason_for_access_hash,
     };
-    ledger.submit(event).await?;
-    Ok(next_state)
+    let outcome = submit_or_queue(ledger, outbox, "AccessGranted", event).await?;
+    Ok((next_state, outcome))
 }
 
 pub struct RevokeAccessInput {
@@ -122,9 +125,10 @@ pub struct RevokeAccessInput {
 /// The Custodian commits `AccessRevoked`, moving the custodian view `ACTIVE -> REVOKED`.
 pub async fn revoke_access(
     ledger: &dyn LedgerPort,
+    outbox: &dyn OutboxPort,
     current_state: CustodianAccessState,
     input: RevokeAccessInput,
-) -> Result<CustodianAccessState, WorkflowError> {
+) -> Result<(CustodianAccessState, SubmitOutcome), WorkflowError> {
     let next_state = custodian_transition(current_state, CustodianEvent::RevokeAccess)?;
     let event = OnLedgerEventPayload::AccessRevoked {
         base: base(
@@ -135,8 +139,8 @@ pub async fn revoke_access(
         consumer_org_id: input.consumer_org_id,
         grant_operation_id: input.grant_operation_id,
     };
-    ledger.submit(event).await?;
-    Ok(next_state)
+    let outcome = submit_or_queue(ledger, outbox, "AccessRevoked", event).await?;
+    Ok((next_state, outcome))
 }
 
 pub struct DeletionAckInput {
@@ -150,9 +154,10 @@ pub struct DeletionAckInput {
 /// §8), moving the custodian view `REVOKED -> DELETED`.
 pub async fn acknowledge_deletion(
     ledger: &dyn LedgerPort,
+    outbox: &dyn OutboxPort,
     current_state: CustodianAccessState,
     input: DeletionAckInput,
-) -> Result<CustodianAccessState, WorkflowError> {
+) -> Result<(CustodianAccessState, SubmitOutcome), WorkflowError> {
     let next_state = custodian_transition(current_state, CustodianEvent::DeletionAcknowledged)?;
     let event = OnLedgerEventPayload::DeletionAcknowledged {
         base: base(
@@ -162,6 +167,6 @@ pub async fn acknowledge_deletion(
         ),
         revocation_operation_id: input.revocation_operation_id,
     };
-    ledger.submit(event).await?;
-    Ok(next_state)
+    let outcome = submit_or_queue(ledger, outbox, "DeletionAcknowledged", event).await?;
+    Ok((next_state, outcome))
 }
