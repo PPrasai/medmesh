@@ -36,6 +36,31 @@ single local Substrate dev node, so the ★ end-to-end flows in `01_use_cases.md
   to one is mirrored. Differences are limited to ports, secrets, TLS/proxy, and dev-chain vs
   real validator.
 
+## Admin API TLS/mTLS termination model (ADR-0038)
+
+`medmesh-node` never terminates TLS in-process — `security.tls_enabled=true` is a hard startup
+failure (`medmesh-config`'s validator) precisely to prevent silently serving plaintext under a
+TLS claim. The node's admin API always listens plain-HTTP on loopback (or an overlay network in
+prod). TLS — and, for the future Console reaching the admin API from a different server, **mTLS
+/ client-cert auth** — is terminated by a **reverse-proxy sidecar co-located with the node**:
+
+- **Local dev:** proxy service optional; loopback + bearer token is the dev security boundary,
+  matching today's default.
+- **Prod:** a reverse proxy (nginx/caddy/envoy) is a required service in
+  `docker-compose.prod.yml`, self-signed/dev certs replaced with real certs, terminating TLS and
+  verifying client certificates before forwarding plain-HTTP to the node's loopback admin
+  listener. This is an M8 build task (`plans/08_federation-workflow-and-hardening.md`); until it
+  lands, exposing the admin API beyond loopback has no supported secure path.
+
+## Peer reachability across servers (ADR-0039)
+
+Peer transport (libp2p Noise) is mutually authenticated and encrypted, but v1 requires
+`bootstrap_peers` entries to be **directly dialable** — a public IP+open port, or a private
+link/VPN/WireGuard overlay between the participating orgs' networks. There is no relay,
+hole-punching (DCUtR), or rendezvous/discovery in v1: two nodes behind NAT on unrelated networks
+will not find each other without operator-provided routability. Circuit-relay-v2 + DCUtR is the
+named future upgrade path if arbitrary NAT traversal is later required — not built now.
+
 ## Configuration (environment)
 
 All config comes from environment variables (or a mounted `config.toml`); resolution order is
