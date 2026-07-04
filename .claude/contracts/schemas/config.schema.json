@@ -121,10 +121,10 @@
       "additionalProperties": false,
       "required": ["tls_enabled"],
       "properties": {
-        "tls_enabled": { "type": "boolean", "description": "TLS for admin API + outbound RPC/WS only, NOT peer transport (libp2p Noise). ADR-0011." },
-        "certificate_path": { "type": ["string", "null"] },
-        "private_key_path": { "type": ["string", "null"], "description": "TLS key; distinct from node/org identity keys." },
-        "trusted_root_certs_path": { "type": ["string", "null"] }
+        "tls_enabled": { "type": "boolean", "description": "Reserved for a future fronting reverse proxy (ADR-0038): medmesh-node never terminates TLS in-process. Setting this true (or setting certificate_path) is currently a hard startup failure -- TLS/mTLS for the admin API, including the future Console, is terminated by a proxy sidecar in front of the node, which stays plain-HTTP on loopback/overlay behind it. Peer transport is unaffected either way (libp2p Noise, ADR-0011)." },
+        "certificate_path": { "type": ["string", "null"], "description": "Forward-compat only; not read by medmesh-node today. Reserved for the future reverse-proxy sidecar's own TLS config, not the node process (ADR-0038)." },
+        "private_key_path": { "type": ["string", "null"], "description": "Forward-compat only; not read by medmesh-node today (ADR-0038). Distinct from node/org identity keys in any case." },
+        "trusted_root_certs_path": { "type": ["string", "null"], "description": "Forward-compat only; not read by medmesh-node today (ADR-0038)." }
       },
       "allOf": [
         {

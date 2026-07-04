@@ -82,21 +82,19 @@ fn validate_cross_field(config: &RawConfig) -> Result<(), ConfigError> {
         ));
     }
 
-    if config.security.tls_enabled {
-        if config.security.certificate_path.is_none() {
-            return Err(ConfigError::invalid(
-                "security.certificate_path",
-                None,
-                "tls_enabled requires certificate_path",
-            ));
-        }
-        if config.security.private_key_path.is_none() {
-            return Err(ConfigError::invalid(
-                "security.private_key_path",
-                None,
-                "tls_enabled requires private_key_path",
-            ));
-        }
+    // ADR-0038: medmesh-node never terminates TLS in-process -- the admin API is served
+    // plain-HTTP and TLS/mTLS is terminated by a fronting reverse proxy (M8). Until that proxy
+    // exists, tls_enabled=true would silently downgrade to plaintext-while-claiming-TLS, so it's
+    // a hard startup failure rather than a partially-honored setting.
+    if config.security.tls_enabled || config.security.certificate_path.is_some() {
+        return Err(ConfigError::invalid(
+            "security.tls_enabled",
+            Some("in_process_tls_not_supported"),
+            "medmesh-node does not terminate TLS in-process (ADR-0038): TLS/mTLS for the admin \
+             API must be terminated by a fronting reverse proxy, with the node kept on a \
+             plain-HTTP loopback/overlay listener behind it. Do not set security.tls_enabled=true \
+             or security.certificate_path.",
+        ));
     }
 
     if !key_source_materializes(&config.node_identity.node_private_key_source) {

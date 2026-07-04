@@ -44,9 +44,19 @@
       "expect": { "valid": false, "errorField": "admin_api.bind_addr", "reason": "public_bind_requires_tls" }
     },
     {
-      "name": "tls_enabled without certificate_path rejected",
+      "name": "tls_enabled without certificate_path rejected (in-process TLS is never supported, ADR-0038)",
       "mutations": { "security.tls_enabled": true, "security.certificate_path": null },
-      "expect": { "valid": false, "errorField": "security.certificate_path" }
+      "expect": { "valid": false, "errorField": "security.tls_enabled", "reason": "in_process_tls_not_supported" }
+    },
+    {
+      "name": "tls_enabled=true rejected even with complete certificate_path + private_key_path (ADR-0038: TLS is terminated by a fronting reverse proxy, never in-process)",
+      "mutations": { "security.tls_enabled": true, "security.certificate_path": "/certs/admin.crt", "security.private_key_path": "/certs/admin.key" },
+      "expect": { "valid": false, "errorField": "security.tls_enabled", "reason": "in_process_tls_not_supported" }
+    },
+    {
+      "name": "security.certificate_path set while tls_enabled=false is still rejected (no partial in-process TLS config, ADR-0038)",
+      "mutations": { "security.certificate_path": "/certs/admin.crt" },
+      "expect": { "valid": false, "errorField": "security.tls_enabled", "reason": "in_process_tls_not_supported" }
     },
     {
       "name": "unresolvable node private key source fails fast (key must materialize)",
