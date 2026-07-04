@@ -12,6 +12,9 @@
 //! permissioned `--dev`-style consortium chain but would need a real per-org (or relayer)
 //! fee-payment account in a production deployment.
 
+mod membership;
+mod sync;
+
 use async_trait::async_trait;
 use ed25519_dalek::{Signer, SigningKey};
 use medmesh_core::{OnLedgerEventPayload, OperationId, PatientMergedPayload};
@@ -20,6 +23,8 @@ use parity_scale_codec::Encode;
 use subxt::dynamic::Value;
 use subxt::{OnlineClient, SubstrateConfig};
 use subxt_signer::sr25519::dev;
+
+pub use sync::{subscribe_finalized_blocks, LedgerBlockEvent};
 
 /// Bridges `medmesh-core`'s UUID newtypes to the pallet's raw-byte `MedMeshId` ([u8; 16]).
 fn id16(uuid: uuid::Uuid) -> [u8; 16] {

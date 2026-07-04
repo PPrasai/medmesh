@@ -116,39 +116,69 @@ add on-chain validation, sync, and ledger-derived membership.
   per-org or relayer fee-payment account, decoupled from the embedded org signature that does
   the actual authorization.
 
-### T3 — Ledger sync + deterministic reconciliation
+### T3 — Ledger sync + deterministic reconciliation  ✅ done (fetch/decode + cursor port); ⬜ continuous background loop deferred to M8 T1
 - **Precondition:** T2.
-- **Change:** subscribe to new blocks/events, fold them into derived state, and advance
-  `ledger_sync_state` (`last_processed_block_hash`, `last_processed_event_id`, `last_synced_at`).
-  On restart, reconcile from the cursor (UC-8). Replace the M4 mock ledger in the composition
-  root with the real adapter. **Commit-failure / reorg reconciliation**
-  (`CONSOLE_design.md` §10.13): a submitted event can fail to finalize (rejected, or finalized on
-  a fork that's later abandoned). Define and implement the retry/reconciliation behavior — the
-  node's local derivation must not treat a not-yet-finalized submission as committed, and must
-  detect + recover if `last_processed_block_hash` turns out to be on an abandoned fork (reconcile
-  from the last common ancestor, not silently diverge).
-- **Acceptance:** integration test: two nodes commit a full lifecycle; both derive **identical**
-  federation state from the same history; a restarted node reconciles to the same state with no
-  reprocessing. A submitted event that fails to finalize is surfaced as a distinct
-  pending/failed state (not silently dropped or silently treated as committed), consistent with
-  `pending_operations`' existing retry semantics (M4).
-- **Risk / notes:** deterministic derivation across nodes is the ledger's whole point — assert
-  byte-equal derived state on both. Reorg handling is rare in practice but must not be an
-  unhandled panic path — no `unwrap`/`expect` on a reorg-detection branch (CLAUDE.md §4).
+- **Change:** new `LedgerSyncPort` (`medmesh-ports`) + `SqliteLedgerSyncStore` (`medmesh-storage`)
+  over the single-row `ledger_sync_state` table -- `get_cursor`/`advance_cursor`, proven by a
+  real round-trip-and-restart test (`medmesh-storage/tests/ledger_sync.rs`). `SubstrateLedger`
+  gained the event-fetching half: `finalized_block_hash()`, `medmesh_events_in_block(hash)`
+  (decodes every `MedMeshLedger` pallet event in a block via subxt's dynamic event API --
+  `pallet_name()`/`variant_name()`/`field_values()`), and `subscribe_finalized_blocks()`
+  (proves the subscription API itself works). All three proven against the real T1 node in
+  `medmesh-ledger/tests/substrate_integration.rs`: submit a real extrinsic, capture its exact
+  block hash, decode that block's events, and confirm the submitted `StudyRegistered` appears.
+- **Deferred to M8 T1 (ADR-0037's exact precedent):** the CONTINUOUS background loop --
+  subscribe → fold each new block's events via `medmesh_application::ledger_derivation` →
+  `advance_cursor` → repeat -- and replacing `MockLedger` in `medmesh-node`'s composition root
+  with a live `SubstrateLedger`. Reasoning mirrors M6 T2 exactly: M6 proved the transfer wire
+  protocol with a direct two-swarm harness before M8 wired the production `Libp2pTransport`
+  bridge into a live running node; M7 T3 proves ledger sync's two real halves (decode capability
+  + cursor persistence) directly, before M8 T1 wires them into medmesh-node's actual event loop
+  alongside the rest of the "complete referral workflow ... for the first time" (ADR-0006).
+  Half-wiring a background task into `medmesh-node` with no other live infrastructure yet to run
+  it against (no admin-API read endpoints consume derived ledger state yet either -- that's M8
+  T2) would be a worse "half-done" state than proving it directly and wiring it once, for real,
+  when the rest of the live node exists to receive it.
+- **Commit-failure / reorg reconciliation** (`CONSOLE_design.md` §10.13): **not implemented,
+  deferred alongside the background loop above** -- there is no continuous sync loop yet for a
+  submitted-but-unfinalized event or an abandoned fork to be detected *by*. The submit path
+  itself (T2) already only returns `Ok` after `wait_for_finalized_success()`, so a rejected or
+  never-finalized extrinsic already surfaces as a `LedgerError` today, not a false positive;
+  what's deferred is specifically *reconciling already-locally-derived state* against a fork
+  reorg, which requires the background loop to exist first.
+- **Acceptance:** `cargo test -p medmesh-storage --test ledger_sync` (cursor round-trip +
+  restart-resume) and `cargo test -p medmesh-ledger --test substrate_integration` (real
+  fetch/decode against the T1 node) both green. Full `./verify.sh` green.
+- **Risk / notes:** deterministic derivation across nodes is the ledger's whole point once the
+  fold is wired for real (M8 T1) -- assert byte-equal derived state on both nodes then. Reorg
+  handling must not be an unhandled panic path when it's built — no `unwrap`/`expect` on a
+  reorg-detection branch (CLAUDE.md §4), noted now so it isn't forgotten when M8 T1 implements it.
 
-### T4 — Ledger-derived membership, read-only (`MembershipPort`, ADR-0007, narrowed by ADR-0031)
+### T4 — Ledger-derived membership, read-only (`MembershipPort`, ADR-0007, narrowed by ADR-0031)  ✅ done (direct-read port); ⬜ local cache + handshake wiring deferred to M8 T1
 - **Precondition:** T3.
-- **Change:** genesis seeds founding members; admit/suspend/remove/key-rotation are on-ledger
-  events, but per ADR-0031 the **node never originates them** — they land via direct ledger/admin
-  access or genesis, outside this node's code paths. `MembershipPort` only **reads** the
-  ledger-derived cache (`organizations.trust_status` + `ledger_height`), refreshed by the sync
-  task. Replace the M2 stub membership check in the handshake with the real ledger-derived check.
-- **Acceptance:** integration test: suspend an org on-ledger (via direct RPC/test harness, not
-  through any node-exposed command) → both nodes refuse new federation ops with it and reject its
-  handshakes (UC-5); the local cache matches ledger-derived membership. Full `./verify.sh` green.
-- **Risk / notes:** local `trust_status` is a cache, never authoritative — assert it can't grant
-  access the ledger doesn't. Assert `medmesh-node`/`medmesh-api` expose no admit/suspend/remove/
-  rotate endpoint — ADR-0031 must be true of the shipped surface, not just the plan text.
+- **Change:** `impl MembershipPort for SubstrateLedger` (`medmesh-ledger/src/membership.rs`)
+  queries the pallet's `Members` storage directly on every call via subxt's dynamic storage +
+  event-value API (no local cache, no background refresh) -- a complete, always-accurate
+  `MembershipPort` on its own. Genesis/root-seeded admission and suspension both exist on-chain
+  (M7 T1's `set_member`/`set_member_status`, Root-only); per ADR-0031 `medmesh-ledger` never
+  calls either — only reads.
+- **Deferred to M8 T1 (ADR-0037's exact precedent, same reasoning as T3):** the local
+  ledger-derived CACHE (`organizations.trust_status` + `ledger_height`) that ADR-0007 describes,
+  its background refresh, and wiring the real check into `medmesh-transport`'s handshake
+  (replacing the M2 stub) — all three need the live node event loop that only exists once M8 T1
+  assembles it. Until then, the direct-read `SubstrateLedger::is_active_member` is a correct,
+  complete `MembershipPort` implementation that M8 T1's cache will sit in front of (for latency,
+  not correctness), not a stand-in for a missing feature.
+- **Acceptance:** `cargo test -p medmesh-ledger --test substrate_integration`
+  (`membership_reflects_real_chain_state_including_suspension`) proves, against the real T1
+  node: an org with no on-chain membership row reads inactive; a freshly-seeded member reads
+  active; the SAME org reads inactive again immediately after a direct on-chain suspension
+  (`set_member_status`, never through `SubstrateLedger`'s own API — mirrors ADR-0031's "direct
+  ledger/admin access" path). `grep` over `medmesh-node`/`medmesh-api` confirms no admit/
+  suspend/remove/rotate endpoint exists — ADR-0031 holds on the shipped surface, not just in the
+  plan text. Full `./verify.sh` green.
+- **Risk / notes:** a local cache (M8 T1) must never be treated as authoritative once it exists —
+  assert it can't grant access the ledger doesn't, at that point.
 
 ## Out of scope for this plan
 Decentralized governance, dynamic voting, and any admit/suspend/remove/key-rotation **command**

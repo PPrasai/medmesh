@@ -227,3 +227,152 @@ async fn full_request_first_lifecycle_against_a_real_ledger_node() {
 fn hex_encode(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
+
+/// M7 T3 acceptance: proves the sync half (fetch + decode real chain events), not just submit.
+/// Submits directly (bypassing `SubstrateLedger::submit`, which doesn't surface a block hash
+/// through the `LedgerPort` trait) so the test can capture exactly which block the event landed
+/// in via `ExtrinsicEvents::block_hash`, then proves `medmesh_events_in_block` decodes it.
+#[tokio::test]
+async fn finalized_block_events_are_fetchable_and_decodable() {
+    let Some(url) = ledger_url() else {
+        eprintln!("skipping: MEDMESH_TEST_LEDGER_WS_URL not set");
+        return;
+    };
+
+    let client = OnlineClient::<SubstrateConfig>::from_url(&url)
+        .await
+        .expect("connect to real ledger node");
+
+    let custodian_org = OrganizationId::new_v4();
+    let signing_key = SigningKey::from_bytes(&rand::random::<[u8; 32]>());
+    seed_member(
+        &client,
+        custodian_org.as_uuid(),
+        signing_key.verifying_key().to_bytes(),
+    )
+    .await;
+
+    let ledger = SubstrateLedger::connect(&url, signing_key.clone())
+        .await
+        .expect("connect adapter");
+
+    let study_id = FederationStudyId::new_v4();
+    let op_id = OperationId::new_v4();
+    let patient_id = FederationPatientId::new_v4();
+    let op = id16(op_id.as_uuid());
+    let study = id16(study_id.as_uuid());
+    let custodian = id16(custodian_org.as_uuid());
+    let patient = id16(patient_id.as_uuid());
+    let message = (b"StudyRegistered", op, study, custodian, patient).encode();
+    let sig = signing_key.sign(&message).to_bytes();
+
+    let tx = subxt::dynamic::tx(
+        "MedMeshLedger",
+        "register_study",
+        vec![
+            Value::from_bytes(op),
+            Value::from_bytes(study),
+            Value::from_bytes(custodian),
+            Value::from_bytes(patient),
+            Value::from_bytes(sig),
+        ],
+    );
+    let alice = dev::alice();
+    let progress = client
+        .tx()
+        .sign_and_submit_then_watch_default(&tx, &alice)
+        .await
+        .expect("submit register_study");
+    let in_block = progress.wait_for_finalized().await.expect("finalized");
+    let block_hash = format!("0x{}", hex_encode(in_block.block_hash().as_ref()));
+    in_block
+        .wait_for_success()
+        .await
+        .expect("register_study succeeded");
+
+    let decoded = ledger
+        .medmesh_events_in_block(&block_hash)
+        .await
+        .expect("medmesh_events_in_block");
+    assert!(
+        decoded.iter().any(|e| e.variant_name == "StudyRegistered"),
+        "expected a decoded StudyRegistered event in block {block_hash}, got: {decoded:?}"
+    );
+
+    // Also prove finalized_block_hash() itself returns a well-formed value.
+    let latest = ledger
+        .finalized_block_hash()
+        .await
+        .expect("finalized_block_hash");
+    assert!(latest.starts_with("0x"));
+    assert_eq!(latest.len(), 66, "0x + 64 hex chars for a 32-byte hash");
+}
+
+/// Test-only setup: suspends `org_id` via the Root-only `set_member_status` call, wrapped in
+/// `Sudo.sudo` -- same nested-call shape as `seed_member`.
+async fn suspend_member(client: &OnlineClient<SubstrateConfig>, org_id: uuid::Uuid) {
+    let alice = dev::alice();
+    let inner_call = Value::unnamed_variant(
+        "MedMeshLedger",
+        [Value::unnamed_variant(
+            "set_member_status",
+            [
+                Value::from_bytes(id16(org_id)),
+                Value::unnamed_variant("Suspended", []),
+            ],
+        )],
+    );
+    let tx = subxt::dynamic::tx("Sudo", "sudo", vec![inner_call]);
+    let progress = client
+        .tx()
+        .sign_and_submit_then_watch_default(&tx, &alice)
+        .await
+        .expect("submit sudo(set_member_status)");
+    progress
+        .wait_for_finalized_success()
+        .await
+        .expect("sudo(set_member_status) finalized");
+}
+
+/// M7 T4 acceptance: `MembershipPort::is_active_member` reflects real on-chain membership state,
+/// including a suspension applied directly on-chain (never through `SubstrateLedger`'s own API,
+/// per ADR-0031 -- this test's `suspend_member` mirrors direct chain/governance access).
+#[tokio::test]
+async fn membership_reflects_real_chain_state_including_suspension() {
+    let Some(url) = ledger_url() else {
+        eprintln!("skipping: MEDMESH_TEST_LEDGER_WS_URL not set");
+        return;
+    };
+
+    let client = OnlineClient::<SubstrateConfig>::from_url(&url)
+        .await
+        .expect("connect to real ledger node");
+
+    let org = OrganizationId::new_v4();
+    let unknown_org = OrganizationId::new_v4();
+    let signing_key = SigningKey::from_bytes(&rand::random::<[u8; 32]>());
+
+    let ledger = SubstrateLedger::connect(&url, signing_key.clone())
+        .await
+        .expect("connect adapter");
+
+    // An org with no on-chain membership row at all is not active.
+    assert!(!medmesh_ports::MembershipPort::is_active_member(&ledger, unknown_org).await);
+
+    seed_member(
+        &client,
+        org.as_uuid(),
+        signing_key.verifying_key().to_bytes(),
+    )
+    .await;
+    assert!(
+        medmesh_ports::MembershipPort::is_active_member(&ledger, org).await,
+        "freshly-seeded member must be active"
+    );
+
+    suspend_member(&client, org.as_uuid()).await;
+    assert!(
+        !medmesh_ports::MembershipPort::is_active_member(&ledger, org).await,
+        "a suspended member must no longer read as active"
+    );
+}

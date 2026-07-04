@@ -16,6 +16,7 @@ use medmesh_core::{
 
 use crate::idempotency::{IdempotencyError, IdempotencyStorePort};
 use crate::ledger::{LedgerError, LedgerPort};
+use crate::ledger_sync::{LedgerSyncCursor, LedgerSyncPort, LedgerSyncStoreError};
 use crate::membership::MembershipPort;
 use crate::outbox::{OutboxError, OutboxPort, PendingOperation};
 use crate::pacs::{PacsError, PacsPort};
@@ -476,6 +477,32 @@ impl IdempotencyStorePort for MockIdempotencyStore {
             .unwrap()
             .entry(operation_id)
             .or_insert(result_json);
+        Ok(())
+    }
+}
+
+/// An in-memory `LedgerSyncPort`.
+#[derive(Default)]
+pub struct MockLedgerSyncStore {
+    cursor: Mutex<LedgerSyncCursor>,
+}
+
+impl MockLedgerSyncStore {
+    pub fn new() -> Self {
+        Self {
+            cursor: Mutex::new(LedgerSyncCursor::default()),
+        }
+    }
+}
+
+#[async_trait]
+impl LedgerSyncPort for MockLedgerSyncStore {
+    async fn get_cursor(&self) -> Result<LedgerSyncCursor, LedgerSyncStoreError> {
+        Ok(self.cursor.lock().unwrap().clone())
+    }
+
+    async fn advance_cursor(&self, cursor: LedgerSyncCursor) -> Result<(), LedgerSyncStoreError> {
+        *self.cursor.lock().unwrap() = cursor;
         Ok(())
     }
 }

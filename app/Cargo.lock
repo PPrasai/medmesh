@@ -2929,6 +2929,7 @@ dependencies = [
  "async-trait",
  "chrono",
  "ed25519-dalek",
+ "futures",
  "medmesh-core",
  "medmesh-ports",
  "parity-scale-codec",

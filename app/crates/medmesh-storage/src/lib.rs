@@ -5,6 +5,7 @@
 mod error;
 mod idempotency;
 mod inbound_share;
+mod ledger_sync;
 mod migrate;
 mod outbox;
 mod peer_cache;
@@ -18,6 +19,7 @@ use sqlx::SqlitePool;
 pub use error::StorageError;
 pub use idempotency::SqliteIdempotencyStore;
 pub use inbound_share::SqliteInboundShareStore;
+pub use ledger_sync::SqliteLedgerSyncStore;
 pub use outbox::SqliteOutbox;
 pub use peer_cache::SqlitePeerCache;
 pub use replay_guard::SqliteReplayGuard;

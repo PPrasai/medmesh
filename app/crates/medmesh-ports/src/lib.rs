@@ -4,6 +4,7 @@
 mod idempotency;
 mod inbound_share;
 mod ledger;
+mod ledger_sync;
 mod membership;
 pub mod mocks;
 mod outbox;
@@ -18,6 +19,7 @@ mod workflow;
 pub use idempotency::{IdempotencyError, IdempotencyStorePort};
 pub use inbound_share::{InboundShareRow, InboundShareStoreError, InboundShareStorePort};
 pub use ledger::{LedgerError, LedgerPort};
+pub use ledger_sync::{LedgerSyncCursor, LedgerSyncPort, LedgerSyncStoreError};
 pub use membership::MembershipPort;
 pub use outbox::{OutboxError, OutboxPort, PendingOperation};
 pub use pacs::{PacsError, PacsPort, PacsStudyMetadata};
