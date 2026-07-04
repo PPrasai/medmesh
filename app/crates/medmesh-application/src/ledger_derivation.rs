@@ -28,6 +28,8 @@ pub enum LedgerInvariantViolation {
     DuplicateOperationId,
     #[error("wrong_writer_role")]
     WrongWriterRole,
+    #[error("patient_merge_not_yet_supported")]
+    PatientMergeNotYetSupported,
 }
 
 /// The event fields the fold needs, independent of any particular wire encoding — a case-by-
@@ -69,16 +71,20 @@ impl DerivedState {
     }
 }
 
-/// The writer role every on-ledger event type requires (`05_protocol_and_ledger.md` §8).
-fn required_writer(event_type: OnLedgerEvent) -> LedgerWriter {
+/// The writer role every on-ledger event type requires (`05_protocol_and_ledger.md` §8/§20).
+/// `None` for `PatientMerged`: it's the one exception with no single required writer (either
+/// role may initiate; dual-signature is the check that applies instead, ADR-0027) — not yet
+/// implemented here (M7 T1's job).
+fn required_writer(event_type: OnLedgerEvent) -> Option<LedgerWriter> {
     match event_type {
         OnLedgerEvent::StudyRegistered
         | OnLedgerEvent::AccessGranted
         | OnLedgerEvent::TransferCompleted
-        | OnLedgerEvent::AccessRevoked => LedgerWriter::Custodian,
+        | OnLedgerEvent::AccessRevoked => Some(LedgerWriter::Custodian),
         OnLedgerEvent::TransferRequested | OnLedgerEvent::DeletionAcknowledged => {
-            LedgerWriter::Consumer
+            Some(LedgerWriter::Consumer)
         }
+        OnLedgerEvent::PatientMerged => None,
     }
 }
 
@@ -92,8 +98,10 @@ pub fn apply_event(
     if state.seen_operation_ids.contains(&event.operation_id) {
         return Err(LedgerInvariantViolation::DuplicateOperationId);
     }
-    if event.writer != required_writer(event.event_type) {
-        return Err(LedgerInvariantViolation::WrongWriterRole);
+    if let Some(required) = required_writer(event.event_type) {
+        if event.writer != required {
+            return Err(LedgerInvariantViolation::WrongWriterRole);
+        }
     }
 
     match event.event_type {
@@ -155,6 +163,9 @@ pub fn apply_event(
                 return Err(LedgerInvariantViolation::RevocationAbsent);
             }
             state.deletion_acknowledged = true;
+        }
+        OnLedgerEvent::PatientMerged => {
+            return Err(LedgerInvariantViolation::PatientMergeNotYetSupported);
         }
     }
 

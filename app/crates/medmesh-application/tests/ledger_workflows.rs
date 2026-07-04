@@ -6,7 +6,9 @@ use medmesh_application::{
     grant_access, register_study, revoke_access, GrantAccessInput, RegisterStudyInput,
     RevokeAccessInput, WorkflowError,
 };
-use medmesh_core::{CustodianAccessState, FederationStudyId, OperationId, OrganizationId};
+use medmesh_core::{
+    CustodianAccessState, FederationPatientId, FederationStudyId, OperationId, OrganizationId,
+};
 use medmesh_ports::mocks::MockLedger;
 
 #[tokio::test]
@@ -22,6 +24,7 @@ async fn grant_then_revoke_enforces_the_state_machine_and_submits_correct_writer
             operation_id: OperationId::new_v4(),
             federation_study_id: study_id,
             custodian_org_id: custodian,
+            federation_patient_id: FederationPatientId::new_v4(),
         },
     )
     .await
@@ -37,6 +40,8 @@ async fn grant_then_revoke_enforces_the_state_machine_and_submits_correct_writer
             custodian_org_id: custodian,
             consumer_org_id: consumer,
             in_response_to: None, // grant-first, ADR-0002
+            emergency: false,
+            reason_for_access_hash: None,
         },
     )
     .await
@@ -97,6 +102,8 @@ async fn duplicate_grant_command_is_idempotent_at_the_ledger() {
         custodian_org_id: custodian,
         consumer_org_id: consumer,
         in_response_to: None,
+        emergency: false,
+        reason_for_access_hash: None,
     };
 
     grant_access(&ledger, CustodianAccessState::NotShared, input())

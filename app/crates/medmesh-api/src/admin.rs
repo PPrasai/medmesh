@@ -12,7 +12,9 @@ use axum::{Json, Router};
 use medmesh_application::{
     grant_access, register_study, GrantAccessInput, RegisterStudyInput, WorkflowError,
 };
-use medmesh_core::{CustodianAccessState, FederationStudyId, OperationId, OrganizationId};
+use medmesh_core::{
+    CustodianAccessState, FederationPatientId, FederationStudyId, OperationId, OrganizationId,
+};
 use medmesh_ports::LedgerPort;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -78,11 +80,18 @@ struct RegisterStudyInputDto {
     source_pacs: String,
     #[serde(default)]
     modality: Option<String>,
+    /// Opaque FPID (ADR-0023). Omit to mint a fresh one (first federation of this patient);
+    /// supply an existing FPID from the caller's own local `patients` mapping when
+    /// re-federating a patient already known to this org. No patient-matching lookup happens
+    /// here -- that's the caller's job until a `PatientRepositoryPort` exists.
+    #[serde(default)]
+    federation_patient_id: Option<Uuid>,
 }
 
 #[derive(Debug, Serialize)]
 struct StudyDto {
     federation_study_id: Uuid,
+    federation_patient_id: Uuid,
     local_pacs_reference: String,
     custodian_org_id: Uuid,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -99,12 +108,17 @@ async fn post_studies(
     check_auth(&headers, &state.admin_token)?;
 
     let federation_study_id = FederationStudyId::new_v4();
+    let federation_patient_id = input
+        .federation_patient_id
+        .map(FederationPatientId::from)
+        .unwrap_or_else(FederationPatientId::new_v4);
     register_study(
         state.ledger.as_ref(),
         RegisterStudyInput {
             operation_id: OperationId::new_v4(),
             federation_study_id,
             custodian_org_id: state.own_org_id,
+            federation_patient_id,
         },
     )
     .await
@@ -114,6 +128,7 @@ async fn post_studies(
         StatusCode::CREATED,
         Json(StudyDto {
             federation_study_id: federation_study_id.as_uuid(),
+            federation_patient_id: federation_patient_id.as_uuid(),
             local_pacs_reference: input.local_pacs_reference,
             custodian_org_id: state.own_org_id.as_uuid(),
             modality: input.modality,
@@ -128,6 +143,12 @@ struct GrantAccessInputDto {
     consumer_org_id: Uuid,
     #[serde(default)]
     in_response_to: Option<Uuid>,
+    /// Break-glass grant (ADR-0028); `false` for an ordinary operator-issued grant.
+    #[serde(default)]
+    emergency: bool,
+    /// Optional hash of the local reason-for-access record (ADR-0029, default off).
+    #[serde(default)]
+    reason_for_access_hash: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -139,6 +160,7 @@ struct GrantDto {
     granted_at: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     revoked_at: Option<String>,
+    emergency: bool,
 }
 
 async fn post_grants(
@@ -162,6 +184,8 @@ async fn post_grants(
             custodian_org_id: state.own_org_id,
             consumer_org_id: OrganizationId::from(input.consumer_org_id),
             in_response_to: input.in_response_to.map(OperationId::from),
+            emergency: input.emergency,
+            reason_for_access_hash: input.reason_for_access_hash.clone(),
         },
     )
     .await
@@ -176,6 +200,7 @@ async fn post_grants(
             status: "ACTIVE",
             granted_at: now_rfc3339(),
             revoked_at: None,
+            emergency: input.emergency,
         }),
     ))
 }

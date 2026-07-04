@@ -15,8 +15,11 @@ pub use access_lifecycle::{
     CustodianAccessState, CustodianEvent, TransitionRejection,
 };
 pub use error::DomainError;
-pub use event_payloads::{LedgerEventBase, OnLedgerEventPayload};
-pub use ids::{FederationStudyId, MessageId, NodeId, OperationId, OrganizationId, WorkflowId};
+pub use event_payloads::{LedgerEventBase, OnLedgerEventPayload, PatientMergedPayload};
+pub use ids::{
+    FederationPatientId, FederationStudyId, MessageId, NodeId, OperationId, OrganizationId,
+    WorkflowId,
+};
 pub use state::{
     ConnectionState, GrantStatus, NodeMode, PendingOperationStatus, TransferDirection,
     TransferStatus, TrustStatus, WorkflowStatus,

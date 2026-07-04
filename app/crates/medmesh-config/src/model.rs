@@ -20,6 +20,7 @@ pub struct RawConfig {
     pub security: Security,
     pub workflow: Workflow,
     pub feature_flags: FeatureFlags,
+    pub sharing: Sharing,
 }
 
 /// The top-level keys `RawConfig` accepts — used to reject unknown fields with the exact
@@ -37,6 +38,7 @@ pub const TOP_LEVEL_FIELDS: &[&str] = &[
     "security",
     "workflow",
     "feature_flags",
+    "sharing",
 ];
 
 #[derive(Debug, Clone, Deserialize)]
@@ -93,6 +95,8 @@ pub struct TransportLimits {
 #[serde(rename_all = "lowercase")]
 pub enum PacsBackendType {
     Orthanc,
+    /// QIDO-RS/WADO-RS/STOW-RS (ADR-0033); same `PacsPort`, different wire client.
+    Dicomweb,
     Mock,
 }
 
@@ -183,4 +187,18 @@ pub struct FeatureFlags {
     pub enable_transfer_engine: bool,
     pub enable_ledger_sync: bool,
     pub enable_audit_streaming: bool,
+}
+
+/// Protocol-v2 sharing policy (ADR-0025, ADR-0028, ADR-0029): push accept-gate TTL, optional
+/// grant expiry, emergency/break-glass opt-in, reason-for-access ledger-hash toggle.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Sharing {
+    pub push_accept_ttl_ms: u64,
+    #[serde(default)]
+    pub grant_ttl_ms: Option<u64>,
+    pub emergency_auto_release: bool,
+    #[serde(default)]
+    pub emergency_access_ttl_ms: Option<u64>,
+    pub reason_for_access_ledger_hash: bool,
 }

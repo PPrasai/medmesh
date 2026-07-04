@@ -2,7 +2,9 @@
 //! matches the schema (no extra/missing fields)"; "round-trip (de)serialize every command/
 //! event payload from events.schema.json."
 
-use medmesh_core::{FederationStudyId, MessageId, NodeId, OperationId, OrganizationId};
+use medmesh_core::{
+    FederationPatientId, FederationStudyId, MessageId, NodeId, OperationId, OrganizationId,
+};
 use medmesh_protocol::{
     Envelope, LedgerEventBase, OnLedgerEventPayload, ENVELOPE_FIELDS, KNOWN_MESSAGE_TYPES,
 };
@@ -105,8 +107,9 @@ fn every_on_ledger_event_payload_round_trips_with_the_exact_schema_field_set() {
     assert_round_trips_with_fields(
         OnLedgerEventPayload::StudyRegistered {
             base: ledger_event_base(),
+            federation_patient_id: FederationPatientId::new_v4(),
         },
-        BASE_FIELDS,
+        &[BASE_FIELDS, &["federation_patient_id"]].concat(),
     );
 
     assert_round_trips_with_fields(
@@ -122,18 +125,31 @@ fn every_on_ledger_event_payload_round_trips_with_the_exact_schema_field_set() {
             base: ledger_event_base(),
             consumer_org_id: OrganizationId::new_v4(),
             in_response_to: Some(OperationId::new_v4()),
+            emergency: false,
+            reason_for_access_hash: None,
         },
-        &[BASE_FIELDS, &["consumer_org_id", "in_response_to"]].concat(),
+        &[
+            BASE_FIELDS,
+            &["consumer_org_id", "in_response_to", "emergency"],
+        ]
+        .concat(),
     );
 
     // grant-first: in_response_to omitted entirely (ADR-0002), not present as JSON null.
+    // emergency=true + a reason hash: both present (ADR-0028/ADR-0029).
     assert_round_trips_with_fields(
         OnLedgerEventPayload::AccessGranted {
             base: ledger_event_base(),
             consumer_org_id: OrganizationId::new_v4(),
             in_response_to: None,
+            emergency: true,
+            reason_for_access_hash: Some("d".repeat(64)),
         },
-        &[BASE_FIELDS, &["consumer_org_id"]].concat(),
+        &[
+            BASE_FIELDS,
+            &["consumer_org_id", "emergency", "reason_for_access_hash"],
+        ]
+        .concat(),
     );
 
     assert_round_trips_with_fields(

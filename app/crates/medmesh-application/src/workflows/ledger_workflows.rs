@@ -6,8 +6,9 @@
 //! PENDING_LEDGER queueing for when the ledger is unavailable.
 
 use medmesh_core::{
-    custodian_transition, CustodianAccessState, CustodianEvent, FederationStudyId, LedgerEventBase,
-    OnLedgerEventPayload, OperationId, OrganizationId, TransitionRejection,
+    custodian_transition, CustodianAccessState, CustodianEvent, FederationPatientId,
+    FederationStudyId, LedgerEventBase, OnLedgerEventPayload, OperationId, OrganizationId,
+    TransitionRejection,
 };
 use medmesh_ports::LedgerPort;
 
@@ -51,6 +52,10 @@ pub struct RegisterStudyInput {
     pub operation_id: OperationId,
     pub federation_study_id: FederationStudyId,
     pub custodian_org_id: OrganizationId,
+    /// Opaque FPID (ADR-0023). Callers mint a fresh one on first federation of a patient, or
+    /// pass an existing one from their local `patients` mapping when re-federating a known
+    /// patient (that lookup is not this workflow's job — it's the caller's).
+    pub federation_patient_id: FederationPatientId,
 }
 
 /// The Custodian mints `federation_study_id` and commits `StudyRegistered`
@@ -65,6 +70,7 @@ pub async fn register_study(
             input.federation_study_id,
             input.custodian_org_id,
         ),
+        federation_patient_id: input.federation_patient_id,
     };
     ledger.submit(event).await?;
     Ok(())
@@ -77,6 +83,10 @@ pub struct GrantAccessInput {
     pub consumer_org_id: OrganizationId,
     /// `Some(request_operation_id)` for request-first, `None` for grant-first (ADR-0002).
     pub in_response_to: Option<OperationId>,
+    /// Break-glass grant (ADR-0028); `false` for an ordinary operator-issued grant.
+    pub emergency: bool,
+    /// Optional hash of the local reason-for-access record (ADR-0029, default off).
+    pub reason_for_access_hash: Option<String>,
 }
 
 /// The Custodian commits `AccessGranted`, moving the custodian view `NOT_SHARED -> GRANTED`.
@@ -94,6 +104,8 @@ pub async fn grant_access(
         ),
         consumer_org_id: input.consumer_org_id,
         in_response_to: input.in_response_to,
+        emergency: input.emergency,
+        reason_for_access_hash: input.reason_for_access_hash,
     };
     ledger.submit(event).await?;
     Ok(next_state)

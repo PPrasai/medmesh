@@ -80,3 +80,9 @@ uuid_newtype!(
     /// Identity of a saga/orchestration instance (`workflow_instances`, `db_schema.sql`).
     WorkflowId
 );
+uuid_newtype!(
+    /// Opaque Federation Patient ID (ADR-0023, protocol v2). Minted by the custodian on first
+    /// federation of a patient; carries no PHI itself. Distinct from `local_patient_id`, which
+    /// stays local (`db_schema.sql` `patients` table).
+    FederationPatientId
+);

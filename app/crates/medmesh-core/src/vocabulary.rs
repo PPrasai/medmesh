@@ -18,6 +18,9 @@ string_enum!(
         RejectTransfer => "RejectTransfer",
         RevokeAccess => "RevokeAccess",
         RequestDeletion => "RequestDeletion",
+        RequestMerge => "RequestMerge",
+        AcceptMerge => "AcceptMerge",
+        RejectMerge => "RejectMerge",
     }
 );
 
@@ -32,6 +35,7 @@ string_enum!(
         TransferCompleted => "TransferCompleted",
         AccessRevoked => "AccessRevoked",
         DeletionAcknowledged => "DeletionAcknowledged",
+        PatientMerged => "PatientMerged",
     }
 );
 

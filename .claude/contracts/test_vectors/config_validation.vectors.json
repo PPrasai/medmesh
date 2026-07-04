@@ -63,6 +63,21 @@
       "name": "metrics_enabled without metrics_bind_addr rejected",
       "mutations": { "observability.metrics_enabled": true, "observability.metrics_bind_addr": null },
       "expect": { "valid": false, "errorField": "observability.metrics_bind_addr" }
+    },
+    {
+      "name": "missing sharing section fails fast (protocol v2)",
+      "mutations": { "sharing": "__delete__" },
+      "expect": { "valid": false, "errorField": "sharing" }
+    },
+    {
+      "name": "emergency_auto_release without emergency_access_ttl_ms rejected (ADR-0028)",
+      "mutations": { "sharing.emergency_auto_release": true },
+      "expect": { "valid": false, "errorField": "sharing.emergency_access_ttl_ms", "reason": "emergency_auto_release_requires_ttl" }
+    },
+    {
+      "name": "emergency_auto_release with emergency_access_ttl_ms is valid",
+      "mutations": { "sharing.emergency_auto_release": true, "sharing.emergency_access_ttl_ms": 900000 },
+      "expect": { "valid": true }
     }
   ]
 }

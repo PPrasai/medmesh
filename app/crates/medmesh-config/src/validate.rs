@@ -115,6 +115,14 @@ fn validate_cross_field(config: &RawConfig) -> Result<(), ConfigError> {
         ));
     }
 
+    if config.sharing.emergency_auto_release && config.sharing.emergency_access_ttl_ms.is_none() {
+        return Err(ConfigError::invalid(
+            "sharing.emergency_access_ttl_ms",
+            Some("emergency_auto_release_requires_ttl"),
+            "sharing.emergency_auto_release requires sharing.emergency_access_ttl_ms (ADR-0028)",
+        ));
+    }
+
     Ok(())
 }
 

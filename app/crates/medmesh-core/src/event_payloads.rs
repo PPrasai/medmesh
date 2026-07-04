@@ -3,7 +3,7 @@
 //! (`LedgerPort::submit`) and `protocol` (envelope payload encoding) need this shape, and
 //! `core` is the only crate both may depend on (`04_architecture.md` §3).
 
-use crate::{FederationStudyId, OperationId, OrganizationId};
+use crate::{FederationPatientId, FederationStudyId, OperationId, OrganizationId};
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -22,6 +22,8 @@ pub enum OnLedgerEventPayload {
     StudyRegistered {
         #[serde(flatten)]
         base: LedgerEventBase,
+        /// Opaque FPID (ADR-0023); enables chain discovery (ADR-0026).
+        federation_patient_id: FederationPatientId,
     },
     TransferRequested {
         #[serde(flatten)]
@@ -36,6 +38,12 @@ pub enum OnLedgerEventPayload {
         /// ADR-0002).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         in_response_to: Option<OperationId>,
+        /// Break-glass grant (ADR-0028); custodian opt-in auto-release, always visible on-ledger.
+        #[serde(default)]
+        emergency: bool,
+        /// Optional hash of the local reason-for-access record (ADR-0029, default off).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reason_for_access_hash: Option<String>,
     },
     TransferCompleted {
         #[serde(flatten)]
@@ -62,7 +70,7 @@ impl OnLedgerEventPayload {
     /// The event's `operation_id`, common to every variant via `LedgerEventBase`.
     pub fn operation_id(&self) -> OperationId {
         match self {
-            Self::StudyRegistered { base }
+            Self::StudyRegistered { base, .. }
             | Self::TransferRequested { base, .. }
             | Self::AccessGranted { base, .. }
             | Self::TransferCompleted { base, .. }
@@ -74,7 +82,7 @@ impl OnLedgerEventPayload {
     /// The event's `federation_study_id`, common to every variant via `LedgerEventBase`.
     pub fn federation_study_id(&self) -> FederationStudyId {
         match self {
-            Self::StudyRegistered { base }
+            Self::StudyRegistered { base, .. }
             | Self::TransferRequested { base, .. }
             | Self::AccessGranted { base, .. }
             | Self::TransferCompleted { base, .. }
@@ -82,4 +90,25 @@ impl OnLedgerEventPayload {
             | Self::DeletionAcknowledged { base, .. } => base.federation_study_id,
         }
     }
+}
+
+/// `PatientMerged` (ADR-0027, protocol v2): patient-level, so it deliberately does NOT extend
+/// `LedgerEventBase`/join `OnLedgerEventPayload` — a merge is not scoped to one
+/// `federation_study_id`. `writer_org_id` is the merge initiator; `counterparty_org_id`/
+/// `counterparty_signature` is the confirming org's half of the dual signature
+/// (`events.schema.json#/$defs/PatientMerged`). Not yet wired into `LedgerPort::submit` — that
+/// lands with M7 T1, which implements `PatientMerged` ledger validation.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PatientMergedPayload {
+    pub operation_id: OperationId,
+    pub writer_org_id: OrganizationId,
+    pub counterparty_org_id: OrganizationId,
+    pub timestamp: String,
+    pub protocol_version: String,
+    /// FPID being retired.
+    pub alias_patient_id: FederationPatientId,
+    /// Surviving FPID.
+    pub canonical_patient_id: FederationPatientId,
+    pub writer_signature: String,
+    pub counterparty_signature: String,
 }

@@ -85,6 +85,12 @@ fn base_config(sqlite_path: &str, node_id: &str, key_env: &str, admin_token_env:
             "enable_transfer_engine": true,
             "enable_ledger_sync": true,
             "enable_audit_streaming": false
+        },
+        "sharing": {
+            "push_accept_ttl_ms": 3600000,
+            "grant_ttl_ms": null,
+            "emergency_auto_release": false,
+            "reason_for_access_ledger_hash": false
         }
     })
 }

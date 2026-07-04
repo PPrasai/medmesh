@@ -26,6 +26,8 @@ fn access_granted_event(
         },
         consumer_org_id: consumer,
         in_response_to: None,
+        emergency: false,
+        reason_for_access_hash: None,
     }
 }
 

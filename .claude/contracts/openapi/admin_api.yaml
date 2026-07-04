@@ -115,11 +115,13 @@ components:
         local_pacs_reference: { type: string, minLength: 1, description: "Orthanc ID / Study Instance UID (stays local)." }
         source_pacs: { type: string, minLength: 1 }
         modality: { type: string, description: "Technical, non-PHI." }
+        federation_patient_id: { type: string, format: uuid, description: "Opaque FPID (ADR-0023). Omit to mint a fresh one (first federation of this patient); supply an existing FPID to re-federate a patient already known to this org." }
     Study:
       type: object
-      required: [federation_study_id, local_pacs_reference, custodian_org_id, source_pacs, created_at]
+      required: [federation_study_id, federation_patient_id, local_pacs_reference, custodian_org_id, source_pacs, created_at]
       properties:
         federation_study_id: { type: string, format: uuid }
+        federation_patient_id: { type: string, format: uuid, description: "Opaque FPID (ADR-0023); minted if not supplied on input." }
         local_pacs_reference: { type: string }
         custodian_org_id: { type: string, format: uuid }
         modality: { type: string }
@@ -132,9 +134,11 @@ components:
       properties:
         consumer_org_id: { type: string, format: uuid }
         in_response_to: { type: string, format: uuid, nullable: true, description: "TransferRequested operation_id (request-first) or null (grant-first). ADR-0002." }
+        emergency: { type: boolean, default: false, description: "Break-glass grant (ADR-0028)." }
+        reason_for_access_hash: { type: string, pattern: "^[0-9a-f]{64}$", nullable: true, description: "Optional hash of the local reason-for-access record (ADR-0029, default off)." }
     Grant:
       type: object
-      required: [grant_id, federation_study_id, to_org, status, granted_at]
+      required: [grant_id, federation_study_id, to_org, status, granted_at, emergency]
       properties:
         grant_id: { type: string, format: uuid }
         federation_study_id: { type: string, format: uuid }
@@ -142,6 +146,7 @@ components:
         status: { type: string, enum: [ACTIVE, REVOKED, EXPIRED] }
         granted_at: { type: string, format: date-time }
         revoked_at: { type: string, format: date-time, nullable: true }
+        emergency: { type: boolean, description: "Break-glass grant (ADR-0028)." }
     Transfer:
       type: object
       required: [transfer_id, federation_study_id, status, bytes_transferred]

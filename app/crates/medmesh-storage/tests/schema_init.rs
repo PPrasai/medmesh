@@ -1,5 +1,6 @@
-//! T5 acceptance: a fresh DB gets all 13 tables from `db_schema.sql`, the identity-mapping and
-//! PHI-absence column shapes hold, and re-running migrations is a no-op.
+//! T5 acceptance: a fresh DB gets all 17 tables from `db_schema.sql` (13 v1 tables + the 4
+//! protocol-v2 tables added by the FPID bounded refactor, `09_protocol-v2.md` T2), the
+//! identity-mapping and PHI-absence column shapes hold, and re-running migrations is a no-op.
 
 use std::path::PathBuf;
 
@@ -32,6 +33,10 @@ const EXPECTED_TABLES: &[&str] = &[
     "seen_messages",
     "workflow_instances",
     "audit_log",
+    "patients",
+    "patient_aliases",
+    "access_requests",
+    "inbound_shares",
     "ledger_sync_state",
     "migrations",
 ];
@@ -57,7 +62,7 @@ async fn column_names(pool: &SqlitePool, table: &str) -> Vec<String> {
 }
 
 #[tokio::test]
-async fn fresh_db_creates_all_13_tables() {
+async fn fresh_db_creates_all_17_tables() {
     let path = temp_db_path("fresh");
     let pool = init_db(path.to_str().unwrap())
         .await
@@ -120,6 +125,22 @@ async fn no_phi_columns_in_audit_log_or_studies() {
         assert!(
             !study_columns.contains(&(*forbidden).to_string()),
             "studies has forbidden column `{forbidden}`"
+        );
+    }
+
+    // patients/access_requests are LOCAL-ONLY and may hold PHI, but only through the
+    // documented columns (local_patient_id, national_patient_id, reason_for_access) -- never
+    // through a patient_name/birth_date/accession_number/report-shaped column.
+    let patients_columns = column_names(&pool, "patients").await;
+    let access_requests_columns = column_names(&pool, "access_requests").await;
+    for forbidden in FORBIDDEN {
+        assert!(
+            !patients_columns.contains(&(*forbidden).to_string()),
+            "patients has forbidden column `{forbidden}`"
+        );
+        assert!(
+            !access_requests_columns.contains(&(*forbidden).to_string()),
+            "access_requests has forbidden column `{forbidden}`"
         );
     }
 
