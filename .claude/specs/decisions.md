@@ -10,6 +10,45 @@ ledger spike). These decisions are binding on the specs, contracts, and plans in
 
 ---
 
+## 2026-07-04 — ADR-0036 — Orthanc REST shape (spike finding) + auth_token_source convention for Orthanc
+- Context: M5 T2 (Orthanc adapter) required probing the real API first (CLAUDE.md §5 — never
+  guess from docs). Spiked against `orthancteam/orthanc:latest` (Orthanc core 1.12.11, API
+  version 30) run via `docker run -p 8042:8042 orthancteam/orthanc:latest`. Findings:
+  - `POST /instances` (raw DICOM Part-10 bytes as the body) returns
+    `{ID, ParentPatient, ParentSeries, ParentStudy, Path, Status}`, where the four `*Id`/`Path`
+    fields are Orthanc's own opaque internal ids — never the DICOM UIDs.
+  - `GET /studies` returns a bare JSON array of opaque Orthanc study ids (not `StudyInstanceUID`s).
+  - `GET /studies/{id}` returns `{ID, MainDicomTags: {StudyInstanceUID}, Series: [ids],
+    ParentPatient, PatientMainDicomTags, IsStable, LastUpdate, Labels, Type}`.
+  - `GET /studies/{id}/series` returns series objects with `MainDicomTags.Modality` and
+    `MainDicomTags.SeriesInstanceUID` — **modality lives at the series level, not the study
+    level**; a study with multiple series of different modalities has no single "the" modality
+    (this reference implementation takes the first series' modality, a documented limitation).
+  - `GET /studies/{id}/instances` returns instance objects with `MainDicomTags.SOPInstanceUID`,
+    `FileSize`, `FileUuid`, `ID`.
+  - `GET /instances/{id}/file` returns the exact original DICOM Part-10 bytes byte-for-byte
+    (confirmed via `diff` against the uploaded fixture).
+  - `DELETE /studies/{id}` returns `200`; a subsequent `GET` on that id returns `404` with an
+    **empty body** (no JSON error envelope on this Orthanc version — don't parse an error body,
+    just branch on the HTTP status).
+  - **Auth is HTTP Basic**, not a bearer token: with no `RegisteredUsers` configured, the image
+    auto-creates a default user and requires `Authorization: Basic <base64(user:password)>` on
+    every request (verified: `orthanc:orthanc` works against this image's default config).
+- Decision: `config.schema.json`'s `pacs.auth_token_source` (an existing, already-shipped field
+  whose exact usage was never pinned down) is used, for the `orthanc` backend, as a
+  `"username:password"` string that the adapter splits on the first `:` and sends as HTTP Basic
+  auth. `null` means no auth (an Orthanc configured with `AuthenticationEnabled: false`). This is
+  a clarification of existing behavior, not a breaking shape change — the field stays
+  `{env_var: string} | null`.
+- Why: The field already existed with no pinned semantics; Orthanc's actual default auth
+  mechanism is Basic, not bearer, so guessing a bearer scheme would have been wrong. `local_pacs_reference`
+  for the Orthanc adapter is Orthanc's own opaque study id (not `StudyInstanceUID`) because every
+  subsequent REST call (series, instances, file, delete) needs that id, not the DICOM UID —
+  `db_schema.sql`'s comment already allows either ("Orthanc ID / Study Instance UID").
+- Rules out: Guessing a bearer-token auth scheme for Orthanc; using `StudyInstanceUID` as
+  `local_pacs_reference` for the Orthanc backend (would require an extra lookup on every call).
+- Status: accepted
+
 ## 2026-07-04 — ADR-0035 — FPID bounded refactor is sequenced between M5 and M6, not before M5 (amends ADR-0006's milestone order for the protocol-v2 insertion point)
 - Context: The protocol-v2 handoff says the FPID bounded refactor (patient identity in
   `medmesh-core`/`medmesh-storage`/`events.schema.json`) must land "before M5/M6/M7 build on

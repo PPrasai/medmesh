@@ -62,7 +62,7 @@
         "backend_type": { "type": "string", "enum": ["orthanc", "dicomweb", "mock"], "description": "'dicomweb' (QIDO-RS/WADO-RS/STOW-RS) added in protocol v2 (ADR-0033) for self-hosted/managed PACS that don't expose Orthanc's REST API; medmesh-pacs's PacsPort is unchanged either way." },
         "base_url": { "type": "string", "format": "uri" },
         "auth_token_source": {
-          "description": "Externalized PACS auth; never inline. Optional.",
+          "description": "Externalized PACS auth; never inline. Optional. For backend_type=orthanc, the env var's value is a \"username:password\" string sent as HTTP Basic auth (ADR-0036) -- Orthanc's actual default auth mechanism is Basic, not a bearer token.",
           "oneOf": [
             { "type": "object", "additionalProperties": false, "required": ["env_var"], "properties": { "env_var": { "type": "string" } } },
             { "type": "null" }
