@@ -178,6 +178,10 @@ orderings supported; transfer gated on an active grant).
   assertion on the resulting ledger event + a schema-conformance test loading
   `patient_matching_payload.schema.json` against valid/invalid matching payloads (authored with
   the M6/M7 milestone that implements the identified-pull flow for real).
+- **Open question (`CONSOLE_design.md` §10.9):** when the incoming FPID has no local `patients`
+  row at all yet (first-ever contact for this patient at this org), whether the consumer mints an
+  FPID-only row pending a later operator link, or holds the study unlinked, is undecided — see
+  `05_protocol_and_ledger.md` §14. Resolve when this use case is implemented for real, not here.
 
 ## UC-16 — Follow the chain  ★
 - **Actor:** Consumer operator holding a Federation Patient ID.

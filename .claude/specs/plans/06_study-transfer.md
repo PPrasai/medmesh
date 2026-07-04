@@ -126,9 +126,10 @@ the auto-creation/accept→stream/TTL-sweep gaps above, not new scope creep into
   live event loop to actually observe a revoke while a transfer is in progress: M8.
 - **Consumer receive-and-link workflow** (§10.9): a study arrives for an FPID with no local
   `patients` row. Whether the consumer mints an FPID-only `patients` row (pending an operator
-  linking `local_patient_id` later) or holds the study unlinked needs a decision — this is
-  `RequestGate.g` in the sign-off list (see `decisions.md`'s newly-proposed ADRs); not decided or
-  built here.
+  linking `local_patient_id` later) or holds the study unlinked is an **open design question**,
+  noted in `05_protocol_and_ledger.md` §14 and UC-15 — not decided or built here. Resolve it when
+  M6/M7 actually implements the consumer-side receive path (this milestone's T1–T4 only prove the
+  transfer engine; they don't yet call into patient-record linking at all).
 - **Custodian PACS-side deletion cascade** (§10.8): a study deleted from the custodian's own PACS
   while grants are still active leaves dangling `access_grants` rows with nothing to serve. No
   detection mechanism exists yet (would need a PACS-side existence check, likely during ledger

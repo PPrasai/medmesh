@@ -73,9 +73,17 @@ Milestone order: ADR-0006 (M8 of 8). Combines the original ops-readiness + harde
 - **Change:** verify the three-key model end-to-end (ADR-0011): node key ≠ org key ≠ TLS; peer
   transport is Noise (no TLS); admin API requires the operator token. Add tests for org key
   rotation and suspension propagation (from M7). Run `cargo audit`/`cargo deny` in the gate.
+  **Rate-limit + audit identified requests** (`CONSOLE_design.md` §10.11): a repeated P2P
+  identified pull (UC-15, carrying `patient_matching_payload.schema.json`) to the same org is the
+  P2P analog of a confirmation attack — probing whether a given patient's demographics/national
+  ID resolve to a local record without ever completing a real transfer. Rate-limit outbound
+  identified requests per counterparty and audit every inbound one (accepted or not) in
+  `audit_log`, so repeated-probe patterns are visible to an auditor even when no grant results.
 - **Acceptance:** tests prove: a forged peer is rejected; an unauthenticated admin mutation is
   401; a suspended org cannot transact; a rotated org key is accepted only after its on-ledger
-  event. `cargo audit` clean (or documented waivers).
+  event; an inbound identified request beyond the configured rate limit is rejected and every
+  inbound identified request (accepted or rejected) has a corresponding `audit_log` row.
+  `cargo audit` clean (or documented waivers).
 - **Risk / notes:** these are the review's security-critical majors (M2, M6, M7, M8) made
   executable — required before any non-test deployment.
 

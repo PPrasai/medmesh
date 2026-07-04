@@ -189,6 +189,13 @@ never leaves the org. Matching an inbound FPID/demographics to a local patient r
 operator confirms** the match from demographics carried peer-to-peer (§15) — never silent or
 automatic.
 
+> **Open design question (`CONSOLE_design.md` §10.9, not yet decided):** a study can arrive for
+> an FPID the consumer has **no local `patients` row for at all** (first time this org has ever
+> received anything for this patient). Whether the consumer mints an FPID-only `patients` row
+> immediately (with `local_patient_id` unlinked until an operator confirms it, UC-15) or holds
+> the incoming study unlinked until a match happens is undecided. Resolve when M6/M7 implements
+> the consumer-side receive-and-link path for real — not guessed at here.
+
 ### 15. PHI routing invariant (ADR-0024)
 
 The DICOM payload and any patient-matching data (demographics, national ID) travel

@@ -9,8 +9,12 @@
   peer network, and a curious-but-permissioned consortium member. Nodes assume an **untrusted
   network** (Node Reference Architecture §16).
 - **In scope:** peer impersonation, message replay/forgery, unauthorized study access,
-  unauthorized ledger writes, PHI leakage onto the ledger, transfer tampering, and stolen admin
-  API access.
+  unauthorized ledger writes, PHI leakage onto the ledger, transfer tampering, stolen admin
+  API access, and the P2P "identified-request fishing" confirmation attack — repeated identified
+  pulls (UC-15) to the same org probing whether a patient's demographics/national ID resolve
+  locally, without ever completing a transfer (`CONSOLE_design.md` §10.11; mitigation — rate-limit
+  + audit every inbound identified request — is M8 T4, `plans/08_federation-workflow-and-
+  hardening.md`).
 - **Out of scope (stated honestly):** a compliant recipient copying a study out-of-band after a
   legitimate transfer (MedMesh proves *compliant nodes executed* lifecycle ops, not the absence
   of copies — Product Overview §6.5); a fully malicious member with a valid key (mitigated by

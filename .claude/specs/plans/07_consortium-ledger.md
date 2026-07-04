@@ -71,12 +71,20 @@ add on-chain validation, sync, and ledger-derived membership.
 - **Change:** subscribe to new blocks/events, fold them into derived state, and advance
   `ledger_sync_state` (`last_processed_block_hash`, `last_processed_event_id`, `last_synced_at`).
   On restart, reconcile from the cursor (UC-8). Replace the M4 mock ledger in the composition
-  root with the real adapter.
+  root with the real adapter. **Commit-failure / reorg reconciliation**
+  (`CONSOLE_design.md` §10.13): a submitted event can fail to finalize (rejected, or finalized on
+  a fork that's later abandoned). Define and implement the retry/reconciliation behavior — the
+  node's local derivation must not treat a not-yet-finalized submission as committed, and must
+  detect + recover if `last_processed_block_hash` turns out to be on an abandoned fork (reconcile
+  from the last common ancestor, not silently diverge).
 - **Acceptance:** integration test: two nodes commit a full lifecycle; both derive **identical**
   federation state from the same history; a restarted node reconciles to the same state with no
-  reprocessing.
+  reprocessing. A submitted event that fails to finalize is surfaced as a distinct
+  pending/failed state (not silently dropped or silently treated as committed), consistent with
+  `pending_operations`' existing retry semantics (M4).
 - **Risk / notes:** deterministic derivation across nodes is the ledger's whole point — assert
-  byte-equal derived state on both.
+  byte-equal derived state on both. Reorg handling is rare in practice but must not be an
+  unhandled panic path — no `unwrap`/`expect` on a reorg-detection branch (CLAUDE.md §4).
 
 ### T4 — Ledger-derived membership, read-only (`MembershipPort`, ADR-0007, narrowed by ADR-0031)
 - **Precondition:** T3.
