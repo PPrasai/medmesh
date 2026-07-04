@@ -50,7 +50,11 @@ The REST admin/ops API can register studies and grant/revoke access, so:
 
 - All mutating endpoints require a bearer **operator token** (`admin_api_token`, from env/secret,
   never committed).
-- The API binds to **loopback by default**; exposure beyond loopback requires TLS.
+- The API binds to **loopback by default**; exposure beyond loopback requires TLS. TLS
+  termination is a reverse proxy in front of the node (M8 T3, ADR-0038) — `security.tls_enabled`
+  is validated by `config.schema.json` but has no runtime effect inside `medmesh-node` itself;
+  until the M8 reverse-proxy service exists, non-loopback exposure without an operator-supplied
+  proxy is an explicit, named gap, not an assumed-safe default.
 - `/health` and `/metrics` may be unauthenticated but are bound separately from the mutating API.
 - The admin token is distinct from all signing keys; API callers never hold node/org keys.
 - OpenAPI declares a `bearerAuth` security scheme on every mutating path

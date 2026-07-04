@@ -38,7 +38,10 @@ Milestone order: ADR-0006 (M8 of 8). Combines the original ops-readiness + harde
   parity: TLS/proxy, no debug ports, env secrets) and `app/.env.example` with every variable from
   `03_runtime.md`. Add the boot smoke check to the verify gate. Every `sharing.*` config field
   (protocol v2, `config.schema.json`) needs a documented `.env.example` entry with a safe dummy
-  value, same as every other required field.
+  value, same as every other required field. Per ADR-0038: `medmesh-node`'s admin API stays
+  plain-HTTP internally; `docker-compose.prod.yml` adds a reverse-proxy service (nginx/caddy)
+  terminating TLS in front of it — `security.tls_enabled` is a config-schema field only, not
+  wired into the axum server.
 - **Acceptance:** from a clean checkout, `docker compose -f app/docker-compose.yml up --build`
   brings both nodes up; `curl -fsS localhost:8080/health` returns 200/READY and node-a lists
   node-b as a peer. Prod compose builds and boots. Placeholder scan finds nothing.

@@ -10,6 +10,49 @@ ledger spike). These decisions are binding on the specs, contracts, and plans in
 
 ---
 
+## 2026-07-04 — ADR-0039 — Node-to-node reachability across separate servers requires directly-routable bootstrap addresses; no relay/NAT-traversal in v1
+- Context: A review of cross-entity communication (console/admin API, PACS, peer transport)
+  flagged that `bootstrap_peers` (`config.schema.json`) is a static list of multiaddrs that must
+  already be dialable — there is no libp2p relay-v2, AutoNAT, or hole-punching in
+  `medmesh-transport`. Two nodes on genuinely separate servers (different networks, behind NAT)
+  will not discover or connect to each other without operator-level network setup.
+- Decision: v1 (this reference implementation) requires that `bootstrap_peers` addresses be
+  directly routable — a public IP+open port, or a VPN/private link between the participating
+  orgs. No relay/AutoNAT/hole-punching is built. This is recorded as an explicit boundary (same
+  pattern as the out-of-scope list in `07_security.md` §1), not a silent gap.
+- Why: building libp2p relay-v2 + AutoNAT is a substantial, separate scope addition (its own
+  spike + plan), and nothing in `01_use_cases.md` currently requires NAT traversal — the
+  documented two-node dev/CI topology and the assumed production topology (each org's node
+  reachable at a known address within the consortium's network) don't need it. Consistent with
+  CLAUDE.md §1.5 (smallest correct step) and §1a (no speculative infra).
+- Rules out: any current claim that MedMesh nodes "just work" across arbitrary NATed servers
+  without operator-provided routable addresses or a VPN. If real-world deployments need this,
+  it needs its own ADR + plan (relay/AutoNAT is not a small addition).
+- Status: accepted
+
+## 2026-07-04 — ADR-0038 — Admin API TLS termination is a reverse proxy in front of the node (M8), not in-process rustls; documented as a known gap until then
+- Context: The same cross-entity communication review found that `security.tls_enabled` /
+  `certificate_path` / `private_key_path` (`config.schema.json`) are schema fields only — the
+  actual admin API server (`medmesh-node::run`) does a plain `TcpListener::bind` +
+  `axum::serve`, with no TLS termination wired in. `07_security.md` §4 and `03_runtime.md`
+  already state the intended production shape ("Admin API behind TLS via a reverse proxy") but
+  that reverse-proxy compose service has not been built (M8/dockerization hasn't started).
+- Decision: Keep the node's admin API plain-HTTP internally; TLS termination for any exposure
+  beyond loopback is the reverse proxy's job (nginx/caddy service added to
+  `docker-compose.prod.yml` in M8), not `medmesh-node` itself. Until M8 lands, non-loopback
+  exposure of the admin API without an operator-supplied reverse proxy is an explicit, named gap
+  — not silently assumed safe.
+- Why: matches the runtime split already decided in `03_runtime.md` (secrets/TLS externalized to
+  the deployment layer, not baked into the Rust binary) and avoids duplicating TLS cert
+  management logic inside `medmesh-node` when the proxy layer already owns it in prod. Simpler
+  than adding `rustls`/`axum-server` cert-reload machinery to the node for a case the compose
+  topology already covers.
+- Rules out: treating `security.tls_enabled` as if it currently does something at runtime — it
+  is validated by the config schema (`allOf` requiring cert/key paths when true) but has no
+  runtime effect yet; wiring it through (or removing it in favor of the proxy-only story) is
+  M8 T-whatever adds the reverse proxy.
+- Status: accepted
+
 ## 2026-07-04 — ADR-0037 — `Libp2pTransport`'s generic send/subscribe bridge stays deferred to M8 T1; M6 proves the transfer protocol with a direct two-swarm harness
 - Context: Starting M6 (streaming transfer), inspection of `medmesh-transport` found that
   `run_node` (M2 T4) only ever decodes/handles the raw `SignedHandshake` request/response — it
