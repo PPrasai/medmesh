@@ -37,6 +37,11 @@ struct PendingProposal {
 /// (every field is an `Arc`), so the coordinator's spawned task owns an independent copy.
 #[derive(Clone)]
 pub struct DispatchContext {
+    /// Raw pool handle for the placeholder-seed helpers (`medmesh_storage::
+    /// seed_placeholder_study`/`seed_placeholder_grant`) -- the same "no chain-discovery sync
+    /// yet, so bridge the FK gap with a reconcilable placeholder" pattern `bootstrap`'s own
+    /// `seed_own_organization` call already uses for `organizations`.
+    pub db: sqlx::SqlitePool,
     pub transport: Arc<Libp2pTransport>,
     pub peer_cache: Arc<dyn PeerCachePort>,
     pub replay_guard: Arc<dyn ReplayGuardPort>,
@@ -63,6 +68,7 @@ impl DispatchContext {
     /// `bootstrap`.
     #[allow(clippy::too_many_arguments)]
     pub fn new(
+        db: sqlx::SqlitePool,
         transport: Arc<Libp2pTransport>,
         peer_cache: Arc<dyn PeerCachePort>,
         replay_guard: Arc<dyn ReplayGuardPort>,
@@ -80,6 +86,7 @@ impl DispatchContext {
         spool_dir: String,
     ) -> Self {
         Self {
+            db,
             transport,
             peer_cache,
             replay_guard,
@@ -233,6 +240,29 @@ async fn handle_transfer_session_proposal(
 ) -> anyhow::Result<()> {
     let proposal = TransferSessionProposal::decode(&mut &payload[..])
         .map_err(|e| anyhow::anyhow!("failed to decode TransferSessionProposal: {e}"))?;
+
+    // `transfer_sessions` FK-references `studies` and `access_grants`, but this Consumer never
+    // registered the Custodian's study and has no local ledger-sync-derived record of the grant
+    // (chain discovery of remote studies/grants, ADR-0026, doesn't exist yet) -- seed
+    // reconcilable placeholders, same pattern `peer_cache.rs`'s own `organizations` seed uses.
+    let custodian_org = ctx
+        .peer_cache
+        .organization_for_node(custodian)
+        .await
+        .map_err(|e| anyhow::anyhow!("peer cache lookup failed: {e}"))?
+        .ok_or_else(|| anyhow::anyhow!("no known organization for sender {custodian}"))?;
+    medmesh_storage::seed_placeholder_study(&ctx.db, proposal.federation_study_id, custodian_org)
+        .await
+        .map_err(|e| anyhow::anyhow!("failed to seed placeholder study: {e}"))?;
+    medmesh_storage::seed_placeholder_grant(
+        &ctx.db,
+        proposal.grant_operation_id,
+        proposal.federation_study_id,
+        custodian_org,
+        ctx.own_org_id,
+    )
+    .await
+    .map_err(|e| anyhow::anyhow!("failed to seed placeholder grant: {e}"))?;
 
     let spool_path = format!(
         "{}/{}.spool",

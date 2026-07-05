@@ -199,8 +199,11 @@ pub async fn bootstrap(config: &RawConfig) -> anyhow::Result<BootedNode> {
         Arc::new(medmesh_storage::SqliteTransferSessionStore::new(db.clone()));
     let replay_guard: Arc<dyn medmesh_ports::ReplayGuardPort> =
         Arc::new(medmesh_storage::SqliteReplayGuard::new(db.clone()));
+    let grants: Arc<dyn medmesh_ports::GrantStorePort> =
+        Arc::new(medmesh_storage::SqliteGrantStore::new(db.clone()));
 
     let dispatch_ctx = DispatchContext::new(
+        db.clone(),
         transport.clone(),
         dispatch_peer_cache,
         replay_guard,
@@ -241,6 +244,7 @@ pub async fn bootstrap(config: &RawConfig) -> anyhow::Result<BootedNode> {
         node_secret_key,
         studies,
         grant_push,
+        grants,
     };
 
     let router = medmesh_api::router(health_state, admin_state);

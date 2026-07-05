@@ -42,4 +42,13 @@ pub trait PeerCachePort: Send + Sync {
     /// ever. Lets a workflow verify an inbound envelope's signature by `sender_node_id` without
     /// a live in-memory `NodeId -> PeerId` lookup (M8 T1 UC-2/UC-3).
     async fn public_key_for_node(&self, node_id: NodeId) -> Result<Option<String>, PeerCacheError>;
+
+    /// The organization registered for `node_id` the last time it reached READY, if ever. Lets
+    /// the inbound dispatch coordinator resolve a `TransferSessionProposal`'s sender back to an
+    /// `OrganizationId` (M8 T1 UC-2/UC-3) -- the proposal payload itself carries only
+    /// `NodeId`-addressed transport information, never an org id.
+    async fn organization_for_node(
+        &self,
+        node_id: NodeId,
+    ) -> Result<Option<OrganizationId>, PeerCacheError>;
 }

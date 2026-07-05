@@ -1,6 +1,7 @@
 //! M4 T5 acceptance: "authorized POST /studies then POST /grants produces the expected events
-//! (mock ledger) and rows; a missing/invalid token returns 401." Full ./verify.sh green closes
-//! milestone 4.
+//! (mock ledger) and rows; a missing/invalid token returns 401." Extended by M8 T1 (UC-4) to
+//! also cover POST /grants/{id}/revoke against the real `GrantStorePort` wiring: unknown grant
+//! is 404, a successful revoke is 200, and revoking an already-revoked grant is 409.
 
 use serde_json::{json, Value};
 
@@ -93,7 +94,7 @@ fn test_config(sqlite_path: &str) -> Value {
 }
 
 #[tokio::test]
-async fn authorized_register_then_grant_succeed_and_missing_token_is_rejected() {
+async fn authorized_register_grant_and_revoke_succeed_and_missing_token_is_rejected() {
     std::env::set_var("MEDMESH_NODE_TEST_KEY_ADMIN", "44".repeat(32));
     std::env::set_var("MEDMESH_NODE_TEST_ADMIN_TOKEN_ADMIN", "test-admin-token-t5");
 
@@ -162,6 +163,43 @@ async fn authorized_register_then_grant_succeed_and_missing_token_is_rejected() 
     assert_eq!(grant["federation_study_id"], federation_study_id);
     assert_eq!(grant["to_org"], consumer_org_id);
     assert_eq!(grant["status"], "ACTIVE");
+    let grant_id = grant["grant_id"]
+        .as_str()
+        .expect("grant_id present")
+        .to_string();
+
+    // Revoking an unknown grant is 404.
+    let unknown_revoke = client
+        .post(format!(
+            "{base}/grants/00000000-0000-0000-0000-000000000000/revoke"
+        ))
+        .bearer_auth("test-admin-token-t5")
+        .send()
+        .await
+        .expect("request completes");
+    assert_eq!(unknown_revoke.status(), 404);
+
+    // Authorized POST /grants/{id}/revoke revokes the just-issued grant.
+    let revoke_response = client
+        .post(format!("{base}/grants/{grant_id}/revoke"))
+        .bearer_auth("test-admin-token-t5")
+        .send()
+        .await
+        .expect("request completes");
+    assert_eq!(revoke_response.status(), 200);
+    let revoked: Value = revoke_response.json().await.expect("JSON body");
+    assert_eq!(revoked["grant_id"], grant_id);
+    assert_eq!(revoked["status"], "REVOKED");
+    assert!(revoked["revoked_at"].is_string());
+
+    // Revoking an already-revoked grant is rejected, not silently repeated.
+    let double_revoke = client
+        .post(format!("{base}/grants/{grant_id}/revoke"))
+        .bearer_auth("test-admin-token-t5")
+        .send()
+        .await
+        .expect("request completes");
+    assert_eq!(double_revoke.status(), 409);
 
     node.db.close().await;
     let _ = std::fs::remove_file(&sqlite_path);

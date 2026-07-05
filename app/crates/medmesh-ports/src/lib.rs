@@ -2,6 +2,7 @@
 //! only; `medmesh-application` depends on these traits, adapters implement them.
 
 mod access_request;
+mod grant;
 mod grant_push;
 mod idempotency;
 mod inbound_share;
@@ -20,6 +21,7 @@ mod transport;
 mod workflow;
 
 pub use access_request::{AccessRequestRow, AccessRequestStoreError, AccessRequestStorePort};
+pub use grant::{GrantRow, GrantStoreError, GrantStorePort};
 pub use grant_push::{GrantPushError, GrantPushPort};
 pub use idempotency::{IdempotencyError, IdempotencyStorePort};
 pub use inbound_share::{InboundShareRow, InboundShareStoreError, InboundShareStorePort};

@@ -3,7 +3,7 @@
 use std::str::FromStr;
 
 use async_trait::async_trait;
-use medmesh_core::{ConnectionState, NodeId};
+use medmesh_core::{ConnectionState, NodeId, OrganizationId};
 use medmesh_ports::{PeerCacheError, PeerCachePort, PeerCacheRow};
 use sqlx::SqlitePool;
 
@@ -90,6 +90,24 @@ impl PeerCachePort for SqlitePeerCache {
                 .await
                 .map_err(storage_err)?;
         Ok(row.map(|(key,)| key))
+    }
+
+    async fn organization_for_node(
+        &self,
+        node_id: NodeId,
+    ) -> Result<Option<OrganizationId>, PeerCacheError> {
+        let row: Option<(String,)> =
+            sqlx::query_as("SELECT organization_id FROM peers WHERE node_id = ?")
+                .bind(node_id.as_uuid().to_string())
+                .fetch_optional(&self.pool)
+                .await
+                .map_err(storage_err)?;
+        row.map(|(org,)| {
+            uuid::Uuid::from_str(&org)
+                .map(OrganizationId::from)
+                .map_err(|e| PeerCacheError::Storage(e.to_string()))
+        })
+        .transpose()
     }
 }
 

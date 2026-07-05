@@ -10,17 +10,17 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use medmesh_application::{
-    grant_access, notify_request_transfer, register_study, request_transfer, GrantAccessInput,
-    RegisterStudyInput, RequestTransferInput, WorkflowError,
+    grant_access, notify_request_transfer, register_study, request_transfer, revoke_access,
+    GrantAccessInput, RegisterStudyInput, RequestTransferInput, RevokeAccessInput, WorkflowError,
 };
 use medmesh_core::{
-    CustodianAccessState, FederationPatientId, FederationStudyId, InboundShareStatus, NodeId,
-    OperationId, OrganizationId, TransferDirection,
+    CustodianAccessState, FederationPatientId, FederationStudyId, GrantStatus, InboundShareStatus,
+    NodeId, OperationId, OrganizationId, TransferDirection,
 };
 use medmesh_ports::{
-    AccessRequestRow, AccessRequestStoreError, AccessRequestStorePort, GrantPushPort,
-    InboundShareStoreError, InboundShareStorePort, LedgerPort, OutboxPort, StudyRow,
-    StudyStorePort, TransportPort,
+    AccessRequestRow, AccessRequestStoreError, AccessRequestStorePort, GrantPushPort, GrantRow,
+    GrantStoreError, GrantStorePort, InboundShareStoreError, InboundShareStorePort, LedgerPort,
+    OutboxPort, StudyRow, StudyStorePort, TransportPort,
 };
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -56,6 +56,10 @@ pub struct AdminState {
     /// commits (confirmed design decision, M8 T1 task f). Best-effort: failure is logged, never
     /// surfaced as a failed grant -- the just-committed `AccessGranted` event is authoritative.
     pub grant_push: Arc<dyn GrantPushPort>,
+    /// This node's own record of grants it issued (M8 T1 UC-2/UC-3) -- `transfer_sessions` has
+    /// a real FK to `access_grants(grant_id)`, and `post_revoke` needs to resolve a bare
+    /// `grant_id` back to its `federation_study_id`/`consumer_org_id`.
+    pub grants: Arc<dyn GrantStorePort>,
 }
 
 /// Acting-user attribution (ADR-0032): the node has no session model of its own, so the caller
@@ -241,9 +245,10 @@ async fn post_grants(
     check_auth(&headers, &state.admin_token)?;
 
     let operation_id = OperationId::new_v4();
-    // No GrantStorePort exists yet (M4 has no local access_grants persistence) — every grant
-    // is assumed to start from NOT_SHARED. A later milestone that adds real grant storage must
-    // look this up instead of assuming it.
+    // `GrantStorePort` is keyed by `grant_id` (a fresh id minted per grant, schema comment:
+    // "= the AccessGranted operation_id"), so it can't answer "what was this (study, consumer)
+    // pair's prior lifecycle state" -- every grant is still assumed to start from NOT_SHARED.
+    // Querying grant history by (study, consumer) is a separate, not-yet-built lookup.
     grant_access(
         state.ledger.as_ref(),
         state.outbox.as_ref(),
@@ -260,6 +265,34 @@ async fn post_grants(
     )
     .await
     .map_err(workflow_err)?;
+
+    let granted_at = now_rfc3339();
+    // Local-only record of this grant -- needed for the FK `transfer_sessions.grant_id`
+    // references and for `post_revoke` to resolve a bare `grant_id` back to its
+    // `federation_study_id`/`consumer_org_id`. Same rationale as `post_studies`'s
+    // `state.studies.create` call: always a local SQLite write, so a failure here is a real
+    // error, not a queueable one, even though the ledger event above already committed.
+    state
+        .grants
+        .create(GrantRow {
+            grant_id: operation_id,
+            federation_study_id: FederationStudyId::from(federation_study_id),
+            from_org: state.own_org_id,
+            to_org: OrganizationId::from(input.consumer_org_id),
+            in_response_to: input.in_response_to.map(OperationId::from),
+            status: GrantStatus::Active,
+            granted_at: granted_at.clone(),
+            emergency: input.emergency,
+        })
+        .await
+        .map_err(|e| {
+            (
+                StatusCode::BAD_GATEWAY,
+                Json(ErrorDto {
+                    error: e.to_string(),
+                }),
+            )
+        })?;
 
     // Best-effort auto-push (confirmed design decision, M8 T1 task f): the AccessGranted event
     // just committed above is authoritative regardless of whether this export+propose+send
@@ -288,27 +321,84 @@ async fn post_grants(
             federation_study_id,
             to_org: input.consumer_org_id,
             status: "ACTIVE",
-            granted_at: now_rfc3339(),
+            granted_at,
             revoked_at: None,
             emergency: input.emergency,
         }),
     ))
 }
 
+fn grant_store_err(e: GrantStoreError) -> (StatusCode, Json<ErrorDto>) {
+    let status = match &e {
+        GrantStoreError::NotFound(_) => StatusCode::NOT_FOUND,
+        GrantStoreError::NotActive(_) => StatusCode::CONFLICT,
+        GrantStoreError::Storage(_) => StatusCode::BAD_GATEWAY,
+    };
+    (
+        status,
+        Json(ErrorDto {
+            error: e.to_string(),
+        }),
+    )
+}
+
 async fn post_revoke(
     State(state): State<AdminState>,
     headers: HeaderMap,
-    Path(_grant_id): Path<Uuid>,
+    Path(grant_id): Path<Uuid>,
 ) -> Result<(StatusCode, Json<GrantDto>), (StatusCode, Json<ErrorDto>)> {
     check_auth(&headers, &state.admin_token)?;
 
-    // Revoking needs the grant's federation_study_id and consumer_org_id, which only a
-    // GrantStorePort (not yet built — no milestone task has required local access_grants
-    // persistence up to M4 T5) can supply from just `grant_id`. Documented gap, not a guess.
-    Err((
-        StatusCode::NOT_IMPLEMENTED,
-        Json(ErrorDto {
-            error: "revoke requires grant storage not yet implemented".to_string(),
+    let grant_id = OperationId::from(grant_id);
+    let grant = state
+        .grants
+        .get(grant_id)
+        .await
+        .map_err(grant_store_err)?
+        .ok_or(GrantStoreError::NotFound(grant_id))
+        .map_err(grant_store_err)?;
+
+    if grant.status != GrantStatus::Active {
+        return Err(grant_store_err(GrantStoreError::NotActive(grant_id)));
+    }
+
+    // The custodian lifecycle FSM only allows RevokeAccess from ACTIVE (`access_lifecycle.rs`);
+    // `access_grants.status` doesn't distinguish GRANTED (pre-transfer) from ACTIVE
+    // (post-transfer) the way `CustodianAccessState` does, so this assumes ACTIVE -- same
+    // "assumed" pattern `handle_transfer_receipt`'s dispatch handler already uses for GRANTED,
+    // now at least gated by the real persisted `GrantStatus` check above instead of no check.
+    revoke_access(
+        state.ledger.as_ref(),
+        state.outbox.as_ref(),
+        CustodianAccessState::Active,
+        RevokeAccessInput {
+            operation_id: OperationId::new_v4(),
+            federation_study_id: grant.federation_study_id,
+            custodian_org_id: state.own_org_id,
+            consumer_org_id: grant.to_org,
+            grant_operation_id: grant_id,
+        },
+    )
+    .await
+    .map_err(workflow_err)?;
+
+    let revoked_at = now_rfc3339();
+    state
+        .grants
+        .revoke(grant_id)
+        .await
+        .map_err(grant_store_err)?;
+
+    Ok((
+        StatusCode::OK,
+        Json(GrantDto {
+            grant_id: grant_id.as_uuid(),
+            federation_study_id: grant.federation_study_id.as_uuid(),
+            to_org: grant.to_org.as_uuid(),
+            status: "REVOKED",
+            granted_at: grant.granted_at,
+            revoked_at: Some(revoked_at),
+            emergency: grant.emergency,
         }),
     ))
 }

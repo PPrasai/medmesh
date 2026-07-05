@@ -4,6 +4,7 @@
 
 mod access_request;
 mod error;
+mod grant;
 mod idempotency;
 mod inbound_share;
 mod ledger_sync;
@@ -15,12 +16,13 @@ mod study;
 mod transfer_session;
 mod workflow_store;
 
-use medmesh_core::OrganizationId;
+use medmesh_core::{FederationStudyId, OperationId, OrganizationId};
 use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions};
 use sqlx::SqlitePool;
 
 pub use access_request::SqliteAccessRequestStore;
 pub use error::StorageError;
+pub use grant::SqliteGrantStore;
 pub use idempotency::SqliteIdempotencyStore;
 pub use inbound_share::SqliteInboundShareStore;
 pub use ledger_sync::SqliteLedgerSyncStore;
@@ -64,6 +66,58 @@ pub async fn seed_own_organization(
     .bind(organization_id.as_uuid().to_string())
     .bind(format!("self-{organization_id}"))
     .bind(public_key_hex)
+    .bind(&now)
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+/// Seeds a placeholder `studies` row for a remote study this node has learned about via a P2P
+/// message (a `TransferSessionProposal`, M8 T1 UC-2/UC-3) but never registered itself --
+/// `transfer_sessions.federation_study_id` FK-references `studies`, and full chain-discovery
+/// sync of remote studies (ADR-0026) doesn't exist yet. Same placeholder-then-reconcile pattern
+/// `peer_cache.rs`'s own `organizations` seed already uses for the identical structural reason:
+/// `ON CONFLICT DO NOTHING` never clobbers a real row a later sync might add.
+pub async fn seed_placeholder_study(
+    pool: &SqlitePool,
+    federation_study_id: FederationStudyId,
+    custodian_org_id: OrganizationId,
+) -> Result<(), StorageError> {
+    let now = chrono::Utc::now().to_rfc3339();
+    sqlx::query(
+        "INSERT INTO studies (federation_study_id, local_pacs_reference, custodian_org_id, source_pacs, created_at)
+         VALUES (?, ?, ?, 'unknown-remote-pacs', ?)
+         ON CONFLICT(federation_study_id) DO NOTHING",
+    )
+    .bind(federation_study_id.as_uuid().to_string())
+    .bind(format!("remote-{federation_study_id}"))
+    .bind(custodian_org_id.as_uuid().to_string())
+    .bind(&now)
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+/// Seeds a placeholder `access_grants` row for a grant this node has learned about via a P2P
+/// message rather than its own `POST /studies/{id}/grants` call -- same rationale and pattern as
+/// `seed_placeholder_study`.
+pub async fn seed_placeholder_grant(
+    pool: &SqlitePool,
+    grant_id: OperationId,
+    federation_study_id: FederationStudyId,
+    from_org: OrganizationId,
+    to_org: OrganizationId,
+) -> Result<(), StorageError> {
+    let now = chrono::Utc::now().to_rfc3339();
+    sqlx::query(
+        "INSERT INTO access_grants (grant_id, federation_study_id, from_org, to_org, status, granted_at, emergency)
+         VALUES (?, ?, ?, ?, 'ACTIVE', ?, 0)
+         ON CONFLICT(grant_id) DO NOTHING",
+    )
+    .bind(grant_id.as_uuid().to_string())
+    .bind(federation_study_id.as_uuid().to_string())
+    .bind(from_org.as_uuid().to_string())
+    .bind(to_org.as_uuid().to_string())
     .bind(&now)
     .execute(pool)
     .await?;
