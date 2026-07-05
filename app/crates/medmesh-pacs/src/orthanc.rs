@@ -180,6 +180,10 @@ impl LogUnavailable for PacsError {
 
 #[async_trait]
 impl PacsPort for OrthancPacs {
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
+    }
+
     async fn discover(&self) -> Result<Vec<PacsStudyMetadata>, PacsError> {
         let ids: Vec<String> = self
             .request(Method::GET, "/studies")

@@ -48,6 +48,10 @@ pub struct DispatchContext {
     pub own_org_id: OrganizationId,
     pub own_node_id: NodeId,
     pub node_secret_key: Arc<[u8; 32]>,
+    /// This node's raw Ed25519 org-key seed (ADR-0011) -- distinct from `node_secret_key`.
+    /// Signs the Consumer's `TransferReceipt` (dual-signature non-repudiation, M8 T1 UC-2/UC-3);
+    /// the envelope carrying it is still signed with the node key, like every other envelope.
+    pub org_secret_key: Arc<[u8; 32]>,
     pub chunk_min: u32,
     pub chunk_max: u32,
     pub spool_dir: String,
@@ -70,6 +74,7 @@ impl DispatchContext {
         own_org_id: OrganizationId,
         own_node_id: NodeId,
         node_secret_key: Arc<[u8; 32]>,
+        org_secret_key: Arc<[u8; 32]>,
         chunk_min: u32,
         chunk_max: u32,
         spool_dir: String,
@@ -86,6 +91,7 @@ impl DispatchContext {
             own_org_id,
             own_node_id,
             node_secret_key,
+            org_secret_key,
             chunk_min,
             chunk_max,
             spool_dir,
@@ -245,12 +251,21 @@ async fn handle_transfer_session_proposal(
     .await
     .map_err(|e| anyhow::anyhow!("accept_proposal failed: {e}"))?;
 
-    let transport = ctx.transport.clone();
-    let sessions = ctx.sessions.clone();
+    let ctx_owned = ctx.clone();
+    let proposal_owned = proposal.clone();
     tokio::spawn(async move {
-        let engine = StreamingTransfer::new(transport, sessions);
-        if let Err(e) = engine.receive(transfer_id).await {
-            tracing::error!(error = %e, %transfer_id, "inbound transfer failed (UC-6)");
+        let engine =
+            StreamingTransfer::new(ctx_owned.transport.clone(), ctx_owned.sessions.clone());
+        match engine.receive(transfer_id).await {
+            Ok(()) => {
+                if let Err(e) = send_transfer_receipt(&ctx_owned, custodian, &proposal_owned).await
+                {
+                    tracing::error!(error = %e, %transfer_id, "failed to send TransferReceipt");
+                }
+            }
+            Err(e) => {
+                tracing::error!(error = %e, %transfer_id, "inbound transfer failed (UC-6)");
+            }
         }
     });
 
@@ -266,6 +281,42 @@ async fn handle_transfer_session_proposal(
         .send(custodian, reply.encode())
         .await
         .map_err(|e| anyhow::anyhow!("failed to send TransferSessionAccept: {e}"))?;
+    Ok(())
+}
+
+/// Consumer side: a successful `engine.receive` already verified the reassembled bytes' hash
+/// against `expected_integrity_hash` (M6 T4, UC-6) -- signing and sending a `TransferReceipt`
+/// here is purely attesting to that already-verified fact with the Consumer's org key
+/// (dual-signature non-repudiation, ADR-0011), not re-checking it.
+async fn send_transfer_receipt(
+    ctx: &DispatchContext,
+    custodian: NodeId,
+    proposal: &TransferSessionProposal,
+) -> anyhow::Result<()> {
+    let mut receipt = TransferReceipt {
+        federation_study_id: proposal.federation_study_id,
+        grant_operation_id: proposal.grant_operation_id,
+        verified_integrity_hash: proposal.expected_integrity_hash.clone(),
+        consumer_org_id: ctx.own_org_id,
+        consumer_receipt_signature: String::new(),
+    };
+    let signature =
+        medmesh_protocol::sign_ed25519(ctx.org_secret_key.as_ref(), &receipt.signable_bytes())
+            .map_err(|e| anyhow::anyhow!("failed to sign TransferReceipt: {e}"))?;
+    receipt.consumer_receipt_signature = signature.iter().map(|b| format!("{b:02x}")).collect();
+
+    let envelope = medmesh_application::build_signed_envelope(
+        ctx.node_secret_key.as_ref(),
+        ctx.own_node_id,
+        "TransferReceipt",
+        OperationId::new_v4(),
+        receipt.encode(),
+    )
+    .map_err(|e| anyhow::anyhow!("failed to sign envelope: {e}"))?;
+    ctx.transport
+        .send(custodian, envelope.encode())
+        .await
+        .map_err(|e| anyhow::anyhow!("failed to send TransferReceipt: {e}"))?;
     Ok(())
 }
 

@@ -50,6 +50,9 @@ pub struct BootedNode {
     /// also reused by the grant-auto-push watcher (task f) to correlate a sent proposal with
     /// its eventual accept.
     pub dispatch: DispatchContext,
+    /// The configured `PacsPort` backend -- lets an integration test that knows it's running
+    /// against `pacs.backend_type: "mock"` downcast via `PacsPort::as_any` to seed a study.
+    pub pacs: Arc<dyn PacsPort>,
     server_task: JoinHandle<Result<(), std::io::Error>>,
 }
 
@@ -109,6 +112,7 @@ pub async fn bootstrap(config: &RawConfig) -> anyhow::Result<BootedNode> {
 
     let org_signing_key = identity::load_org_signing_key(&config.node_identity)
         .context("failed to materialize org signing key")?;
+    let org_secret_key = Arc::new(org_signing_key.to_bytes());
     let own_org_public_key_hex: String = org_signing_key
         .verifying_key()
         .to_bytes()
@@ -208,6 +212,7 @@ pub async fn bootstrap(config: &RawConfig) -> anyhow::Result<BootedNode> {
         config.node_identity.organization_id,
         config.node_identity.node_id,
         node_secret_key.clone(),
+        org_secret_key,
         config.transport_limits.chunk_size_min_bytes,
         config.transport_limits.chunk_size_max_bytes,
         config.transport_limits.spool_directory_path.clone(),
@@ -218,7 +223,7 @@ pub async fn bootstrap(config: &RawConfig) -> anyhow::Result<BootedNode> {
         Arc::new(medmesh_storage::SqliteStudyStore::new(db.clone()));
     let pacs = build_pacs_port(config)?;
     let grant_push: Arc<dyn medmesh_ports::GrantPushPort> = Arc::new(GrantPusher {
-        pacs,
+        pacs: pacs.clone(),
         studies: studies.clone(),
         dispatch: dispatch_ctx.clone(),
         proposed_chunk_size_bytes: config.transport_limits.chunk_size_max_bytes,
@@ -258,6 +263,7 @@ pub async fn bootstrap(config: &RawConfig) -> anyhow::Result<BootedNode> {
         local_addr,
         transport,
         dispatch: dispatch_ctx,
+        pacs,
         server_task,
     })
 }

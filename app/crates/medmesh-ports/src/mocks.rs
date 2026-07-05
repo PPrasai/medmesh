@@ -234,6 +234,10 @@ pub struct MockPacs;
 
 #[async_trait]
 impl PacsPort for MockPacs {
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
+    }
+
     async fn discover(&self) -> Result<Vec<crate::PacsStudyMetadata>, PacsError> {
         Ok(Vec::new())
     }

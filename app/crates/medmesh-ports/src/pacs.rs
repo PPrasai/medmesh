@@ -28,6 +28,12 @@ pub struct PacsStudyMetadata {
 
 #[async_trait]
 pub trait PacsPort: Send + Sync {
+    /// Downcast hook (test-only convenience): lets an integration test that knows it booted a
+    /// real node with `pacs.backend_type: "mock"` reach the concrete `MockPacs` to seed a study
+    /// via `register_study` before triggering a flow that exports it (M8 T1 UC-2/UC-3 task g).
+    /// Every real backend just returns `self`.
+    fn as_any(&self) -> &dyn std::any::Any;
+
     /// Lists studies currently available in the PACS (technical metadata only, no PHI).
     async fn discover(&self) -> Result<Vec<PacsStudyMetadata>, PacsError>;
 
