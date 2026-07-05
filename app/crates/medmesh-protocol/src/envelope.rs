@@ -7,12 +7,12 @@
 //! SCALE-encoded in struct declaration order.
 
 use medmesh_core::{MessageId, NodeId, OperationId};
-use parity_scale_codec::Encode;
+use parity_scale_codec::{Decode, Encode};
 use serde::{Deserialize, Serialize};
 
 use crate::signature::{verify_ed25519, SignatureError};
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Encode, Decode)]
 pub struct Envelope {
     pub protocol_version: String,
     pub message_type: String,

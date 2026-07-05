@@ -3,7 +3,7 @@
 //! (ADR-0011, the node identity keypair); this crate only checks whether a signature over
 //! given bytes matches a given public key.
 
-use ed25519_dalek::{Signature, Verifier, VerifyingKey};
+use ed25519_dalek::{Signature, Signer, SigningKey, Verifier, VerifyingKey};
 
 #[derive(Debug, thiserror::Error)]
 pub enum SignatureError {
@@ -11,6 +11,19 @@ pub enum SignatureError {
     MalformedPublicKey,
     #[error("malformed signature")]
     MalformedSignature,
+    #[error("malformed secret key")]
+    MalformedSecretKey,
+}
+
+/// Signs `message` with the given 32-byte Ed25519 secret key seed. Used for the Consumer's
+/// Transfer Receipt (UC-2/UC-3, dual-signature non-repudiation) — the counterpart to
+/// `verify_ed25519`, which is how the Custodian checks the receipt it comes back on.
+pub fn sign_ed25519(secret_key: &[u8], message: &[u8]) -> Result<[u8; 64], SignatureError> {
+    let secret_key: [u8; 32] = secret_key
+        .try_into()
+        .map_err(|_| SignatureError::MalformedSecretKey)?;
+    let signing_key = SigningKey::from_bytes(&secret_key);
+    Ok(signing_key.sign(message).to_bytes())
 }
 
 /// `Ok(true)`/`Ok(false)` for well-formed inputs; `Err` only when the key or signature bytes
@@ -35,8 +48,6 @@ pub fn verify_ed25519(
 
 #[cfg(test)]
 mod tests {
-    use ed25519_dalek::{Signer, SigningKey};
-
     use super::*;
 
     #[test]
@@ -54,5 +65,25 @@ mod tests {
     fn malformed_key_or_signature_is_a_rejection_not_a_panic() {
         assert!(verify_ed25519(&[0u8; 4], b"msg", &[0u8; 64]).is_err());
         assert!(verify_ed25519(&[0u8; 32], b"msg", &[0u8; 4]).is_err());
+    }
+
+    #[test]
+    fn sign_ed25519_round_trips_with_verify_ed25519() {
+        let secret = [9u8; 32];
+        let public_key = SigningKey::from_bytes(&secret).verifying_key().to_bytes();
+        let message = b"transfer receipt";
+
+        let signature = sign_ed25519(&secret, message).expect("valid secret key signs");
+
+        assert!(verify_ed25519(&public_key, message, &signature).unwrap());
+        assert!(!verify_ed25519(&public_key, b"tampered", &signature).unwrap());
+    }
+
+    #[test]
+    fn sign_ed25519_rejects_a_malformed_secret_key() {
+        assert!(matches!(
+            sign_ed25519(&[0u8; 4], b"msg"),
+            Err(SignatureError::MalformedSecretKey)
+        ));
     }
 }

@@ -36,9 +36,33 @@ pub struct TransferReceipt {
     pub grant_operation_id: OperationId,
     pub verified_integrity_hash: String,
     pub consumer_org_id: OrganizationId,
-    /// Real org-key signing is M7's job (ADR-0011), same deferral already established for
-    /// `LedgerEventBase.writer_signature` (`medmesh-application::workflows::ledger_workflows`).
+    /// Ed25519 signature (hex), by the Consumer's org key (ADR-0011), over `signable_bytes()`
+    /// (M8 T1 UC-2/UC-3). The Custodian verifies it against the same org's ledger-registered
+    /// public key before embedding it as `TransferCompleted.consumer_receipt_signature`
+    /// (dual-signature non-repudiation).
     pub consumer_receipt_signature: String,
+}
+
+/// Mirrors `TransferReceipt` minus the signature itself -- the exact bytes that get signed,
+/// same pattern as `Envelope::signable_bytes`/`SignablePart`.
+#[derive(Encode)]
+struct ReceiptSignablePart<'a> {
+    federation_study_id: FederationStudyId,
+    grant_operation_id: OperationId,
+    verified_integrity_hash: &'a str,
+    consumer_org_id: OrganizationId,
+}
+
+impl TransferReceipt {
+    pub fn signable_bytes(&self) -> Vec<u8> {
+        ReceiptSignablePart {
+            federation_study_id: self.federation_study_id,
+            grant_operation_id: self.grant_operation_id,
+            verified_integrity_hash: &self.verified_integrity_hash,
+            consumer_org_id: self.consumer_org_id,
+        }
+        .encode()
+    }
 }
 
 /// Negotiates a chunk size within the receiver's own `[local_min, local_max]` bounds
@@ -55,6 +79,30 @@ pub fn negotiate_chunk_size(proposed: u32, local_min: u32, local_max: u32) -> u3
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::signature::{sign_ed25519, verify_ed25519};
+
+    #[test]
+    fn receipt_signature_verifies_and_a_tampered_field_invalidates_it() {
+        let secret = [5u8; 32];
+        let public_key = ed25519_dalek::SigningKey::from_bytes(&secret)
+            .verifying_key()
+            .to_bytes();
+
+        let mut receipt = TransferReceipt {
+            federation_study_id: FederationStudyId::new_v4(),
+            grant_operation_id: OperationId::new_v4(),
+            verified_integrity_hash: "a".repeat(64),
+            consumer_org_id: OrganizationId::new_v4(),
+            consumer_receipt_signature: String::new(),
+        };
+        let signature = sign_ed25519(&secret, &receipt.signable_bytes()).unwrap();
+        receipt.consumer_receipt_signature = signature.iter().map(|b| format!("{b:02x}")).collect();
+
+        assert!(verify_ed25519(&public_key, &receipt.signable_bytes(), &signature).unwrap());
+
+        receipt.verified_integrity_hash = "b".repeat(64);
+        assert!(!verify_ed25519(&public_key, &receipt.signable_bytes(), &signature).unwrap());
+    }
 
     #[test]
     fn proposal_within_bounds_is_accepted_unchanged() {

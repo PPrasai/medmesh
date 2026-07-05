@@ -23,6 +23,73 @@ Milestone order: ADR-0006 (M8 of 8). Combines the original ops-readiness + harde
   and merge, not just the two-node pair — extend `03_runtime.md`'s dev topology for this task if
   the two-node pair can't express it.
 
+#### T1 sub-breakdown: UC-2/UC-3 transfer wiring (design decisions + task order)
+
+UC-1, UC-5, UC-9 are done (real ledger writes, real membership gate, outage resilience —
+committed). UC-2 (request-first)/UC-3 (grant-first) share nearly all machinery after a grant
+exists, so they're built together. Three design decisions were confirmed with the human before
+starting (none were dictated by the existing spec/contracts):
+
+1. **Transfer trigger:** the custodian's node auto-initiates the session proposal (export →
+   build proposal → send) the instant its `grant_access` workflow commits `AccessGranted` — for
+   *both* UC-2 and UC-3. No separate consumer-side "pull" endpoint/message. UC-3's "Consumer
+   later pulls" prose is satisfied at the ledger/state level (no `TransferRequested` present;
+   transfer still completes), not via a literal pull action.
+2. **Peer addressing:** there is no org→NodeId directory. The operator supplies the
+   counterparty's live `node_id` explicitly in the admin API request body (same pattern as
+   `networking.bootstrap_peers` already being config-supplied, not auto-discovered).
+3. **Request visibility:** the custodian *does* get a durable, queryable record of inbound
+   `RequestTransfer`s (UC-2) — the existing-but-unwired `access_requests` table (schema already
+   present, `direction='INBOUND'`) gets a real port + a new `GET /access-requests` admin
+   endpoint, and granting references it via `AccessGranted.in_response_to`.
+
+Task order (each its own commit, acceptance named up front):
+- **(a) Receipt signing primitive.** `medmesh-protocol::signature` only has `verify_ed25519`;
+  add `sign_ed25519`. Acceptance: unit test round-trips sign → verify, and rejects a tampered
+  message.
+- **(b) Peer NodeId→public-key lookup.** `peers` table has no `node_id` column (only libp2p
+  `PeerId`, org, pubkey) — the node-loop's live `NodeId→PeerId` map is in-memory only. Add
+  `node_id` to `peers` (migration), populate it in `mark_ready` (already has `known.node_id`),
+  and add `PeerCachePort::public_key_for_node(NodeId) -> Option<String>`. Needed to verify an
+  inbound envelope's signature by sender `NodeId` (`medmesh-application::inbound`'s existing
+  `handle_inbound` seam takes a raw pubkey, not a lookup mechanism). Acceptance:
+  `medmesh-storage` state-transition test proves the column round-trips and is queryable by
+  `node_id` after `mark_ready`'s upsert.
+- **(c) `AccessRequestStorePort` + `SqliteAccessRequestStore`.** Mirrors the `InboundShareStorePort`
+  pattern (M6 T5): `create` (INBOUND, PENDING), `get`, `decide` (APPROVED/DENIED, exactly once),
+  `list_pending`. Acceptance: `cargo test -p medmesh-storage --test access_request` proves the
+  state machine (create → approve exactly once; a second decision is a typed error).
+- **(d) `POST /transfers` (Consumer) + `GET /access-requests` (Custodian) admin endpoints.**
+  `POST /transfers` commits `TransferRequested` via `submit_or_queue` and creates an OUTBOUND
+  `access_requests` row locally; also sends a `RequestTransfer` envelope P2P to the supplied
+  `custodian_node_id` (best-effort notification — the ledger event is authoritative, not the
+  P2P delivery). `GET /access-requests` lists pending INBOUND rows. Acceptance: OpenAPI-shape +
+  admin_api integration test (401 without token, 201/200 happy path).
+- **(e) Inbound envelope dispatch coordinator (medmesh-node).** A background task subscribing to
+  `Libp2pTransport::subscribe()`'s `TransportEvent::Inbound`, decoding each payload as an
+  `Envelope`, looking up the sender's pubkey via (b), running it through `handle_inbound` (c's
+  replay/idempotency gate), then dispatching by `message_type` to real async workflow handlers
+  in a new `medmesh-application::transfer_workflows` module (kept out of `medmesh-node` per
+  "no business logic in adapter crates," §4). Handles: `RequestTransfer` (record an INBOUND
+  `access_requests` row), `TransferSessionProposal` (Consumer: `accept_proposal`, spawn
+  `engine.receive`, reply with `TransferSessionAccept`), `TransferSessionAccept` (Custodian:
+  `create_outbound_session`, spawn `engine.send`), `TransferReceipt` (Custodian: verify
+  signature, commit dual-signed `TransferCompleted` via `submit_or_queue`). Acceptance:
+  `cargo test -p medmesh-transport`/`-p medmesh-application` unit tests per handler; wired
+  end-to-end by (f).
+- **(f) `grant_access` gains the auto-push side effect + PACS wiring into `bootstrap()`.**
+  `medmesh_node::bootstrap` constructs a real `PacsPort` (config already selects
+  orthanc/dicomweb/mock), a `TransferSessionStorePort`, and passes them + `transport` into the
+  grant workflow so a successful grant immediately exports and sends the proposal. Acceptance:
+  the two-node integration tests below.
+- **(g) End-to-end integration tests (`medmesh-node/tests/`).** `transfer_request_first.rs`
+  (UC-2: two real nodes, mock PACS, full register→request→grant→transfer→receipt→
+  `TransferCompleted` sequence, asserts `transfer_sessions.status=COMPLETED`,
+  `bytes_transferred==total_bytes`, ledger holds the three events in order) and
+  `transfer_grant_first.rs` (UC-3: same, skipping the request step, asserting **no**
+  `TransferRequested` is present). These are the acceptance checks T1's own entry above already
+  names for UC-2/UC-3.
+
 ### T2 — Operational readiness: health, metrics, audit, diagnostics
 - **Precondition:** T1.
 - **Change:** complete `medmesh-api` read endpoints (`/transfers`, `/audit`, `/organizations`,
