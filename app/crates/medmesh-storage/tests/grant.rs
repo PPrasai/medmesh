@@ -2,7 +2,7 @@
 //! `transfer_sessions` has a real FK to `access_grants(grant_id)`, so a grant must be
 //! persisted locally before any transfer session negotiated under it can be.
 
-use medmesh_core::{FederationStudyId, GrantStatus, OperationId, OrganizationId};
+use medmesh_core::{FederationStudyId, GrantStatus, NodeId, OperationId, OrganizationId};
 use medmesh_ports::{GrantRow, GrantStorePort};
 use medmesh_storage::{init_db, SqliteGrantStore};
 
@@ -61,6 +61,7 @@ async fn created_grant_round_trips_and_an_unknown_grant_is_none() {
     let study_id = FederationStudyId::new_v4();
     seed_study(&pool, study_id, custodian).await;
     let grant_id = OperationId::new_v4();
+    let consumer_node_id = NodeId::new_v4();
 
     let granted_at = chrono::Utc::now().to_rfc3339();
     store
@@ -73,6 +74,7 @@ async fn created_grant_round_trips_and_an_unknown_grant_is_none() {
             status: GrantStatus::Active,
             granted_at: granted_at.clone(),
             emergency: false,
+            consumer_node_id: Some(consumer_node_id),
         })
         .await
         .expect("create succeeds");
@@ -84,6 +86,7 @@ async fn created_grant_round_trips_and_an_unknown_grant_is_none() {
     assert_eq!(fetched.status, GrantStatus::Active);
     assert_eq!(fetched.granted_at, granted_at);
     assert!(fetched.in_response_to.is_none());
+    assert_eq!(fetched.consumer_node_id, Some(consumer_node_id));
 
     let unknown = store.get(OperationId::new_v4()).await.unwrap();
     assert!(unknown.is_none());
@@ -122,6 +125,7 @@ async fn revoke_transitions_active_to_revoked_exactly_once() {
             status: GrantStatus::Active,
             granted_at: chrono::Utc::now().to_rfc3339(),
             emergency: false,
+            consumer_node_id: None,
         })
         .await
         .expect("create succeeds");

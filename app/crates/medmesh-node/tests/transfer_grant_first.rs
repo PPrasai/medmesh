@@ -1,9 +1,10 @@
-//! M8 T1 UC-3 acceptance (task g): same real two-node flow as `transfer_request_first.rs`
-//! (UC-2) but grant-first -- the Custodian grants access with no prior `RequestTransfer`, and
-//! the transfer still completes with **no** `TransferRequested` event present. Real dispatch
-//! coordinator, real transfer engine, real Substrate ledger -- gated on
-//! `MEDMESH_TEST_LEDGER_WS_URL` like `peer_discovery.rs`/`register_study_on_real_ledger.rs`,
-//! since membership is ledger-derived.
+//! M8 T1 UC-3 acceptance (task g) + UC-14 accept path (task j/k, ADR-0025): same real two-node
+//! flow as `transfer_request_first.rs` (UC-2) but grant-first -- the Custodian grants access
+//! with no prior `RequestTransfer`, the Consumer's `inbound_shares` row lands `PENDING_ACCEPT`
+//! with no streaming yet, and only once the Consumer explicitly accepts does the transfer
+//! complete, with **no** `TransferRequested` event present. Real dispatch coordinator, real
+//! transfer engine, real Substrate ledger -- gated on `MEDMESH_TEST_LEDGER_WS_URL` like
+//! `peer_discovery.rs`/`register_study_on_real_ledger.rs`, since membership is ledger-derived.
 
 use std::sync::{Arc, Mutex};
 
@@ -244,6 +245,50 @@ async fn wait_for_local_pacs_reference_imported(
     }
 }
 
+/// Polls the Consumer's own `inbound_shares` row until it reaches `want_status` (ADR-0025,
+/// UC-14): a grant-first push must land here as `PENDING_ACCEPT` instead of streaming, and stay
+/// there until the operator decides.
+async fn wait_for_inbound_share_status(
+    pool: &sqlx::SqlitePool,
+    grant_operation_id: &str,
+    want_status: &str,
+) {
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(30);
+    loop {
+        let row: Option<(String,)> =
+            sqlx::query_as("SELECT status FROM inbound_shares WHERE grant_operation_id = ?")
+                .bind(grant_operation_id)
+                .fetch_optional(pool)
+                .await
+                .expect("query inbound_shares");
+
+        if let Some((status,)) = &row {
+            if status == want_status {
+                return;
+            }
+        }
+        if tokio::time::Instant::now() >= deadline {
+            panic!("timed out waiting for inbound_shares status={want_status}, last row: {row:?}");
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+}
+
+/// Confirms the Consumer's `transfer_sessions` has no row at all for `federation_study_id` --
+/// used to prove a `PENDING_ACCEPT` push has not started streaming (ADR-0025's accept-gate).
+async fn assert_no_transfer_session(pool: &sqlx::SqlitePool, federation_study_id: &str) {
+    let row: Option<(String,)> =
+        sqlx::query_as("SELECT status FROM transfer_sessions WHERE federation_study_id = ?")
+            .bind(federation_study_id)
+            .fetch_optional(pool)
+            .await
+            .expect("query transfer_sessions");
+    assert!(
+        row.is_none(),
+        "expected no transfer_sessions row before accept, found: {row:?}"
+    );
+}
+
 /// Extracts a named `MedMeshId` (16-byte) field from a decoded pallet event's fields -- see
 /// `medmesh-ledger/src/sync.rs`'s `LedgerBlockEvent`. Fully-qualifies `scale_value` types
 /// inline to avoid a name clash with `subxt::dynamic::Value`/`serde_json::Value`, both already
@@ -460,8 +505,9 @@ async fn grant_first_flow_completes_with_no_transfer_requested_event() {
         .unwrap()
         .as_bytes();
 
-    // 2. Custodian grants access with NO prior request (UC-3: grant-first) -- this auto-pushes
-    // the transfer session proposal (task f) the instant `AccessGranted` commits.
+    // 2. Custodian grants access with NO prior request (UC-3: grant-first) -- ADR-0025's
+    // accept-gate means this notifies the Consumer rather than auto-pushing (that's the pull
+    // path, task f); the Consumer must explicitly accept before anything streams (task j/k).
     let grant_response = http
         .post(format!("{base_cust}/studies/{federation_study_id}/grants"))
         .bearer_auth(cust_token)
@@ -480,8 +526,25 @@ async fn grant_first_flow_completes_with_no_transfer_requested_event() {
         .expect("grant_id present")
         .to_string();
 
-    // 3. The transfer completes end-to-end (real P2P dispatch, real transfer engine) on both
-    // sides -- the literal acceptance criteria this task names -- with no request step at all.
+    // 3. ADR-0025's accept-gate: a grant-first push must NOT stream off the grant alone -- the
+    // Consumer records a PENDING_ACCEPT inbound_shares row instead, with no transfer session
+    // activity at all until the operator explicitly accepts (M8 T1 UC-14 task j/k).
+    wait_for_inbound_share_status(&node_cons.db, &grant_id, "PENDING_ACCEPT").await;
+    assert_no_transfer_session(&node_cons.db, &federation_study_id).await;
+
+    let cons_token = "test-admin-token-uc3-cons";
+    let base_cons = format!("http://{}", node_cons.local_addr);
+    let accept_response = http
+        .post(format!("{base_cons}/inbound-shares/{grant_id}/accept"))
+        .bearer_auth(cons_token)
+        .send()
+        .await
+        .expect("POST /inbound-shares/{id}/accept");
+    assert_eq!(accept_response.status(), 200);
+
+    // 4. The accept notifies the Custodian, which auto-pushes the transfer session proposal
+    // (task k) -- the transfer now completes end-to-end (real P2P dispatch, real transfer
+    // engine) on both sides, with no request step at all.
     let (cust_bytes, cust_total) =
         wait_for_transfer_completed(&node_cust.db, &federation_study_id).await;
     assert_eq!(
@@ -501,7 +564,7 @@ async fn grant_first_flow_completes_with_no_transfer_requested_event() {
         "consumer must have a real imported local PACS reference"
     );
 
-    // 4. No access_requests row exists locally for this study on either side -- UC-3 never
+    // 5. No access_requests row exists locally for this study on either side -- UC-3 never
     // calls POST /transfers.
     let access_requests_response = http
         .get(format!("{base_cust}/access-requests"))
@@ -519,7 +582,7 @@ async fn grant_first_flow_completes_with_no_transfer_requested_event() {
         "no access_requests row should exist for a grant-first study, got: {access_requests}"
     );
 
-    // 5. The ledger holds AccessGranted then TransferCompleted, with **no** TransferRequested
+    // 6. The ledger holds AccessGranted then TransferCompleted, with **no** TransferRequested
     // for this study anywhere in the collected sequence.
     let grant_op_bytes = *uuid::Uuid::parse_str(&grant_id).unwrap().as_bytes();
     assert!(

@@ -6,7 +6,7 @@
 //! there) to resolve a `grant_id` back to its `federation_study_id`/`consumer_org_id` for UC-4.
 
 use async_trait::async_trait;
-use medmesh_core::{FederationStudyId, GrantStatus, OperationId, OrganizationId};
+use medmesh_core::{FederationStudyId, GrantStatus, NodeId, OperationId, OrganizationId};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GrantRow {
@@ -18,6 +18,12 @@ pub struct GrantRow {
     pub status: GrantStatus,
     pub granted_at: String,
     pub emergency: bool,
+    /// Operator-supplied at grant time (M8 T1, no peer directory service exists yet), never
+    /// ledger-carried. Needed to re-address the Consumer when an asynchronous
+    /// `AcceptTransfer`/`RejectTransfer` arrives for a grant-first push (ADR-0025, UC-14, task
+    /// j) -- pull (`in_response_to.is_some()`) never needs this since it streams synchronously
+    /// off the grant call itself.
+    pub consumer_node_id: Option<NodeId>,
 }
 
 #[derive(Debug, thiserror::Error)]

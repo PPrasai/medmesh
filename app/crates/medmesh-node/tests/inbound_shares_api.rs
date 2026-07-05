@@ -119,12 +119,13 @@ async fn seed_pending_share(pool: &sqlx::SqlitePool, grant_operation_id: &str) -
     .await
     .expect("seed study");
     sqlx::query(
-        "INSERT INTO inbound_shares (grant_operation_id, federation_study_id, from_org, status, created_at)
-         VALUES (?, ?, ?, 'PENDING_ACCEPT', ?)",
+        "INSERT INTO inbound_shares (grant_operation_id, federation_study_id, from_org, custodian_node_id, status, created_at)
+         VALUES (?, ?, ?, ?, 'PENDING_ACCEPT', ?)",
     )
     .bind(grant_operation_id)
     .bind(&study)
     .bind(&org)
+    .bind(uuid::Uuid::new_v4().to_string())
     .bind(&now)
     .execute(pool)
     .await

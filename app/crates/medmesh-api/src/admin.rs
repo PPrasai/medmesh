@@ -10,7 +10,8 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use medmesh_application::{
-    grant_access, notify_access_revoked, notify_request_transfer, register_study, request_transfer,
+    grant_access, notify_accept_transfer, notify_access_granted, notify_access_revoked,
+    notify_reject_transfer, notify_request_transfer, register_study, request_transfer,
     revoke_access, GrantAccessInput, RegisterStudyInput, RequestTransferInput, RevokeAccessInput,
     WorkflowError,
 };
@@ -20,8 +21,8 @@ use medmesh_core::{
 };
 use medmesh_ports::{
     AccessRequestRow, AccessRequestStoreError, AccessRequestStorePort, GrantPushPort, GrantRow,
-    GrantStoreError, GrantStorePort, InboundShareStoreError, InboundShareStorePort, LedgerPort,
-    OutboxPort, StudyRow, StudyStorePort, TransportPort,
+    GrantStoreError, GrantStorePort, InboundShareRow, InboundShareStoreError,
+    InboundShareStorePort, LedgerPort, OutboxPort, StudyRow, StudyStorePort, TransportPort,
 };
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -61,6 +62,9 @@ pub struct AdminState {
     /// a real FK to `access_grants(grant_id)`, and `post_revoke` needs to resolve a bare
     /// `grant_id` back to its `federation_study_id`/`consumer_org_id`.
     pub grants: Arc<dyn GrantStorePort>,
+    /// `sharing.push_accept_ttl_ms` (ADR-0025, UC-14, task j): the accept-gate TTL a grant-first
+    /// push's `inbound_shares` row gets, computed into an absolute `expires_at` at grant time.
+    pub push_accept_ttl_ms: u64,
 }
 
 /// Acting-user attribution (ADR-0032): the node has no session model of its own, so the caller
@@ -212,9 +216,11 @@ async fn post_studies(
 #[derive(Debug, Deserialize)]
 struct GrantAccessInputDto {
     consumer_org_id: Uuid,
-    /// Operator-supplied; no peer directory service exists yet (M8 T1 design decision). The
-    /// custodian auto-pushes a transfer session proposal here the instant the grant commits,
-    /// for both grant-first (UC-3) and request-first (UC-2).
+    /// Operator-supplied; no peer directory service exists yet (M8 T1 design decision). For a
+    /// pull (`in_response_to` set), the custodian auto-pushes a transfer session proposal here
+    /// the instant the grant commits. For a push (`in_response_to` omitted), ADR-0025's
+    /// accept-gate applies instead: this only addresses the `AccessGranted` notification, and
+    /// is re-used later to re-address the Consumer if it accepts (task j/k).
     consumer_node_id: Uuid,
     #[serde(default)]
     in_response_to: Option<Uuid>,
@@ -285,6 +291,7 @@ async fn post_grants(
             status: GrantStatus::Active,
             granted_at: granted_at.clone(),
             emergency: input.emergency,
+            consumer_node_id: Some(NodeId::from(input.consumer_node_id)),
         })
         .await
         .map_err(|e| {
@@ -296,24 +303,54 @@ async fn post_grants(
             )
         })?;
 
-    // Best-effort auto-push (confirmed design decision, M8 T1 task f): the AccessGranted event
-    // just committed above is authoritative regardless of whether this export+propose+send
-    // succeeds (UC-9) -- a failure here never fails the grant itself.
-    if let Err(e) = state
-        .grant_push
-        .push_transfer(
+    if input.in_response_to.is_some() {
+        // Pull (request-first, UC-2): unchanged, best-effort auto-push (confirmed design
+        // decision, M8 T1 task f) -- a request is its own acceptance (ADR-0025), so this streams
+        // immediately. The AccessGranted event just committed above is authoritative regardless
+        // of whether this export+propose+send succeeds (UC-9) -- a failure here never fails the
+        // grant itself.
+        if let Err(e) = state
+            .grant_push
+            .push_transfer(
+                FederationStudyId::from(federation_study_id),
+                operation_id,
+                NodeId::from(input.consumer_node_id),
+            )
+            .await
+        {
+            tracing::error!(
+                error = %e,
+                %federation_study_id,
+                consumer_node_id = %input.consumer_node_id,
+                "failed to auto-push the transfer session proposal after granting access"
+            );
+        }
+    } else {
+        // Push (grant-first, UC-3/UC-14): ADR-0025's accept-gate -- AccessGranted only
+        // authorizes, so notify the Consumer to record a pending inbound share instead of
+        // streaming. Best-effort for the same reason as the pull path above.
+        let expires_at =
+            chrono::Utc::now() + chrono::Duration::milliseconds(state.push_accept_ttl_ms as i64);
+        if let Err(e) = notify_access_granted(
+            state.transport.as_ref(),
+            state.node_secret_key.as_ref().as_slice(),
+            state.own_node_id,
+            NodeId::from(input.consumer_node_id),
+            OperationId::new_v4(),
             FederationStudyId::from(federation_study_id),
             operation_id,
-            NodeId::from(input.consumer_node_id),
+            state.own_org_id,
+            Some(expires_at.to_rfc3339()),
         )
         .await
-    {
-        tracing::error!(
-            error = %e,
-            %federation_study_id,
-            consumer_node_id = %input.consumer_node_id,
-            "failed to auto-push the transfer session proposal after granting access"
-        );
+        {
+            tracing::error!(
+                error = %e,
+                %federation_study_id,
+                consumer_node_id = %input.consumer_node_id,
+                "failed to notify the consumer of the grant-first push offer"
+            );
+        }
     }
 
     Ok((
@@ -605,16 +642,15 @@ fn inbound_share_store_err(e: InboundShareStoreError) -> (StatusCode, Json<Error
     )
 }
 
-/// Shared by accept/reject: transition the row, then return its new state. Streaming (T1-T4's
-/// flow) on accept isn't triggered here -- that needs a live peer connection, which the admin
-/// API's request/response lifecycle doesn't have; wiring "accept -> stream" is M8 T1's job once
-/// the node's full event loop exists (ADR-0037).
+/// Shared by accept/reject: transition the row, then return its new state (including
+/// `custodian_node_id`, needed by the caller to send the `AcceptTransfer`/`RejectTransfer` P2P
+/// notification -- ADR-0025, UC-14, task k).
 async fn decide_inbound_share(
     state: &AdminState,
     grant_operation_id: Uuid,
     status: InboundShareStatus,
     decided_by_user: Option<String>,
-) -> Result<InboundShareDto, (StatusCode, Json<ErrorDto>)> {
+) -> Result<InboundShareRow, (StatusCode, Json<ErrorDto>)> {
     let grant_operation_id = OperationId::from(grant_operation_id);
     state
         .inbound_shares
@@ -622,22 +658,24 @@ async fn decide_inbound_share(
         .await
         .map_err(inbound_share_store_err)?;
 
-    let row = state
+    state
         .inbound_shares
         .get(grant_operation_id)
         .await
         .map_err(inbound_share_store_err)?
         .ok_or_else(|| {
             inbound_share_store_err(InboundShareStoreError::NotFound(grant_operation_id))
-        })?;
+        })
+}
 
-    Ok(InboundShareDto {
+fn inbound_share_dto(row: &InboundShareRow) -> InboundShareDto {
+    InboundShareDto {
         grant_operation_id: row.grant_operation_id.as_uuid(),
         federation_study_id: row.federation_study_id.as_uuid(),
         from_org: row.from_org.as_uuid(),
         status: row.status.as_str().to_string(),
-        decided_by_user: row.decided_by_user,
-    })
+        decided_by_user: row.decided_by_user.clone(),
+    }
 }
 
 async fn post_inbound_share_accept(
@@ -646,14 +684,35 @@ async fn post_inbound_share_accept(
     Path(grant_operation_id): Path<Uuid>,
 ) -> Result<(StatusCode, Json<InboundShareDto>), (StatusCode, Json<ErrorDto>)> {
     check_auth(&headers, &state.admin_token)?;
-    let dto = decide_inbound_share(
+    let row = decide_inbound_share(
         &state,
         grant_operation_id,
         InboundShareStatus::Accepted,
         acting_user(&headers),
     )
     .await?;
-    Ok((StatusCode::OK, Json(dto)))
+
+    // Best-effort: the ACCEPTED status just committed locally is authoritative regardless of
+    // whether the Custodian receives this notification promptly (mirrors UC-9's outbox
+    // tolerance for the ledger-facing notifications).
+    if let Err(err) = notify_accept_transfer(
+        state.transport.as_ref(),
+        state.node_secret_key.as_ref().as_slice(),
+        state.own_node_id,
+        row.custodian_node_id,
+        OperationId::new_v4(),
+        row.grant_operation_id,
+    )
+    .await
+    {
+        tracing::error!(
+            grant_operation_id = %row.grant_operation_id.as_uuid(),
+            error = %err,
+            "failed to notify custodian of transfer acceptance"
+        );
+    }
+
+    Ok((StatusCode::OK, Json(inbound_share_dto(&row))))
 }
 
 async fn post_inbound_share_reject(
@@ -662,14 +721,32 @@ async fn post_inbound_share_reject(
     Path(grant_operation_id): Path<Uuid>,
 ) -> Result<(StatusCode, Json<InboundShareDto>), (StatusCode, Json<ErrorDto>)> {
     check_auth(&headers, &state.admin_token)?;
-    let dto = decide_inbound_share(
+    let row = decide_inbound_share(
         &state,
         grant_operation_id,
         InboundShareStatus::Rejected,
         acting_user(&headers),
     )
     .await?;
-    Ok((StatusCode::OK, Json(dto)))
+
+    if let Err(err) = notify_reject_transfer(
+        state.transport.as_ref(),
+        state.node_secret_key.as_ref().as_slice(),
+        state.own_node_id,
+        row.custodian_node_id,
+        OperationId::new_v4(),
+        row.grant_operation_id,
+    )
+    .await
+    {
+        tracing::error!(
+            grant_operation_id = %row.grant_operation_id.as_uuid(),
+            error = %err,
+            "failed to notify custodian of transfer rejection"
+        );
+    }
+
+    Ok((StatusCode::OK, Json(inbound_share_dto(&row))))
 }
 
 pub fn router(state: AdminState) -> Router {

@@ -5,13 +5,18 @@
 //! stream (`05_protocol_and_ledger.md` §13). Pull (request-first) never creates a row here.
 
 use async_trait::async_trait;
-use medmesh_core::{FederationStudyId, InboundShareStatus, OperationId, OrganizationId};
+use medmesh_core::{FederationStudyId, InboundShareStatus, NodeId, OperationId, OrganizationId};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct InboundShareRow {
     pub grant_operation_id: OperationId,
     pub federation_study_id: FederationStudyId,
     pub from_org: OrganizationId,
+    /// The Custodian's node_id, captured automatically from the inbound `AccessGranted`
+    /// envelope's `sender_node_id` (M8 T1 UC-14, task j/k) -- lets `AcceptTransfer`/
+    /// `RejectTransfer` re-address the Custodian without needing an operator-supplied node_id
+    /// or a peer-directory lookup by org.
+    pub custodian_node_id: NodeId,
     pub status: InboundShareStatus,
     /// Push TTL (`sharing.push_accept_ttl_ms`, ADR-0025); `None` means no expiry was set.
     pub expires_at: Option<String>,

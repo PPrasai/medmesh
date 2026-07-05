@@ -4,9 +4,9 @@
 //! Custodian." Two real nodes, mock PACS, real dispatch coordinator, real Substrate ledger --
 //! gated on `MEDMESH_TEST_LEDGER_WS_URL` like `transfer_request_first.rs`/
 //! `transfer_grant_first.rs`, since membership is ledger-derived. Builds on a completed
-//! grant-first transfer (same flow `transfer_grant_first.rs` proves), then revokes and asserts
-//! the managed copy is gone and the ledger holds `AccessRevoked` then `DeletionAcknowledged` in
-//! order.
+//! grant-first transfer (same accept-gated flow `transfer_grant_first.rs` proves, ADR-0025),
+//! then revokes and asserts the managed copy is gone and the ledger holds `AccessRevoked` then
+//! `DeletionAcknowledged` in order.
 
 use std::sync::{Arc, Mutex};
 
@@ -239,6 +239,34 @@ async fn wait_for_local_pacs_reference_imported(
         }
         if tokio::time::Instant::now() >= deadline {
             panic!("timed out waiting for the Consumer to import the study, last row: {row:?}");
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+}
+
+/// Polls the Consumer's own `inbound_shares` row until it reaches `want_status` (ADR-0025,
+/// UC-14): a grant-first push must land here as `PENDING_ACCEPT` instead of streaming.
+async fn wait_for_inbound_share_status(
+    pool: &sqlx::SqlitePool,
+    grant_operation_id: &str,
+    want_status: &str,
+) {
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(30);
+    loop {
+        let row: Option<(String,)> =
+            sqlx::query_as("SELECT status FROM inbound_shares WHERE grant_operation_id = ?")
+                .bind(grant_operation_id)
+                .fetch_optional(pool)
+                .await
+                .expect("query inbound_shares");
+
+        if let Some((status,)) = &row {
+            if status == want_status {
+                return;
+            }
+        }
+        if tokio::time::Instant::now() >= deadline {
+            panic!("timed out waiting for inbound_shares status={want_status}, last row: {row:?}");
         }
         tokio::time::sleep(std::time::Duration::from_millis(100)).await;
     }
@@ -479,7 +507,8 @@ async fn revoke_deletes_the_managed_copy_and_acknowledges_on_ledger() {
         .expect("federation_study_id present")
         .to_string();
 
-    // 2. Custodian grants access (grant-first) -- auto-pushes the transfer (task f).
+    // 2. Custodian grants access (grant-first) -- ADR-0025's accept-gate means this notifies
+    // the Consumer rather than auto-pushing (task j); the Consumer must accept first (task k).
     let grant_response = http
         .post(format!("{base_cust}/studies/{federation_study_id}/grants"))
         .bearer_auth(cust_token)
@@ -497,7 +526,19 @@ async fn revoke_deletes_the_managed_copy_and_acknowledges_on_ledger() {
         .expect("grant_id present")
         .to_string();
 
-    // 3. The transfer completes and the Consumer imports the study (tasks g/h).
+    wait_for_inbound_share_status(&node_cons.db, &grant_id, "PENDING_ACCEPT").await;
+    let cons_token = "test-admin-token-uc4-cons";
+    let base_cons = format!("http://{}", node_cons.local_addr);
+    let accept_response = http
+        .post(format!("{base_cons}/inbound-shares/{grant_id}/accept"))
+        .bearer_auth(cons_token)
+        .send()
+        .await
+        .expect("POST /inbound-shares/{id}/accept");
+    assert_eq!(accept_response.status(), 200);
+
+    // 3. The accept triggers the transfer, which completes and the Consumer imports the study
+    // (tasks g/h/k).
     wait_for_transfer_completed(&node_cust.db, &federation_study_id).await;
     wait_for_transfer_completed(&node_cons.db, &federation_study_id).await;
     let imported_reference =

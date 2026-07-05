@@ -81,7 +81,15 @@ CREATE TABLE access_grants (
   granted_at          TEXT NOT NULL,
   revoked_at          TEXT,
   expires_at          TEXT,                       -- optional grant TTL (ADR-0029); NULL = no expiry (v1 default)
-  emergency           INTEGER NOT NULL DEFAULT 0  -- break-glass grant (ADR-0028); mirrors AccessGranted.emergency
+  emergency           INTEGER NOT NULL DEFAULT 0, -- break-glass grant (ADR-0028); mirrors AccessGranted.emergency
+  consumer_node_id    TEXT                        -- operator-supplied at grant time (M8 T1, no peer
+                                                   -- directory service exists yet), never ledger-carried
+                                                   -- (the ledger only knows orgs, not nodes). Needed by the
+                                                   -- Custodian to re-address the Consumer when an
+                                                   -- asynchronous AcceptTransfer/RejectTransfer arrives for a
+                                                   -- grant-first push (ADR-0025, UC-14, M8 T1 task j) --
+                                                   -- in_response_to IS NOT NULL (pull) never needs this since
+                                                   -- it streams synchronously off the grant call itself.
 );
 
 -- ── transfer_sessions ─────────────────────────────────────────────────────────
@@ -216,6 +224,12 @@ CREATE TABLE inbound_shares (
   grant_operation_id    TEXT PRIMARY KEY,         -- the AccessGranted being offered
   federation_study_id   TEXT NOT NULL REFERENCES studies(federation_study_id),
   from_org              TEXT NOT NULL REFERENCES organizations(organization_id),
+  custodian_node_id     TEXT NOT NULL,            -- captured from the inbound AccessGranted
+                                                    -- envelope's sender_node_id (M8 T1 UC-14, task
+                                                    -- j/k) -- re-addresses the Custodian for
+                                                    -- AcceptTransfer/RejectTransfer without an
+                                                    -- operator-supplied node_id or a directory
+                                                    -- lookup by org.
   status                TEXT NOT NULL CHECK (status IN ('PENDING_ACCEPT','ACCEPTED','REJECTED','EXPIRED','WITHDRAWN')),
                                                     -- WITHDRAWN = the custodian revoked the offered push
                                                     -- while still PENDING_ACCEPT (CONSOLE_design.md §10.3).

@@ -4,7 +4,7 @@
 
 use std::path::PathBuf;
 
-use medmesh_core::{FederationStudyId, InboundShareStatus, OperationId, OrganizationId};
+use medmesh_core::{FederationStudyId, InboundShareStatus, NodeId, OperationId, OrganizationId};
 use medmesh_ports::{InboundShareRow, InboundShareStoreError, InboundShareStorePort};
 use medmesh_storage::{init_db, SqliteInboundShareStore};
 use sqlx::SqlitePool;
@@ -62,6 +62,7 @@ fn sample_row(
         grant_operation_id,
         federation_study_id,
         from_org,
+        custodian_node_id: NodeId::new_v4(),
         status: InboundShareStatus::PendingAccept,
         expires_at,
         decided_by_user: None,

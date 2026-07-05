@@ -48,6 +48,15 @@ paths:
   /studies/{federationStudyId}/grants:
     post:
       summary: Grant access to a consumer org (Custodian; grant-first or in response to a request)
+      description: >
+        Commits AccessGranted to the ledger (authoritative). If in_response_to is set (pull,
+        UC-2), best-effort auto-pushes the transfer session proposal immediately -- a request is
+        its own acceptance (ADR-0025). If in_response_to is omitted (push, grant-first, UC-3),
+        ADR-0025's accept-gate applies instead: this only notifies the consumer's node
+        (AccessGranted P2P envelope carrying an expires_at computed from
+        sharing.push_accept_ttl_ms), which records a PENDING_ACCEPT inbound_shares row --
+        nothing streams until the consumer calls POST /inbound-shares/{id}/accept (or the TTL
+        expires unanswered, task l).
       operationId: grantAccess
       parameters:
         - { name: federationStudyId, in: path, required: true, schema: { type: string, format: uuid } }
@@ -79,12 +88,13 @@ paths:
         "409": { description: Grant is not ACTIVE (already revoked/expired), content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
   /inbound-shares/{grantOperationId}/accept:
     post:
-      summary: Accept a pending inbound push (push accept-gate, ADR-0025, M6 T5)
+      summary: Accept a pending inbound push (push accept-gate, ADR-0025, M6 T5/M8 T1 task k)
       description: >
-        Transitions a PENDING_ACCEPT inbound_shares row to ACCEPTED. Streaming the study is not
-        triggered by this call -- it requires a live peer connection the admin API's
-        request/response lifecycle doesn't have; that wiring lands with M8 T1's full node event
-        loop (ADR-0037). Pass the acting operator via X-MedMesh-Acting-User (ADR-0032).
+        Transitions a PENDING_ACCEPT inbound_shares row to ACCEPTED, then best-effort notifies
+        the custodian's node over P2P (AcceptTransfer), which triggers it to export and stream
+        the study the same way a pull's auto-push does. Delivery failure does not fail this
+        request -- the ACCEPTED state is authoritative regardless. Pass the acting operator via
+        X-MedMesh-Acting-User (ADR-0032).
       operationId: acceptInboundShare
       parameters:
         - { name: grantOperationId, in: path, required: true, schema: { type: string, format: uuid } }
@@ -96,7 +106,12 @@ paths:
         "409": { description: Already decided (not PENDING_ACCEPT), content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
   /inbound-shares/{grantOperationId}/reject:
     post:
-      summary: Reject a pending inbound push (push accept-gate, ADR-0025, M6 T5)
+      summary: Reject a pending inbound push (push accept-gate, ADR-0025, M6 T5/M8 T1 task k)
+      description: >
+        Transitions a PENDING_ACCEPT inbound_shares row to REJECTED, then best-effort notifies
+        the custodian's node over P2P (RejectTransfer), which revokes the grant on-ledger
+        (AccessRevoked) -- no transfer ever streams. The same notification, and the same
+        Custodian-side revoke, fires automatically if the row's TTL expires unanswered (task l).
       operationId: rejectInboundShare
       parameters:
         - { name: grantOperationId, in: path, required: true, schema: { type: string, format: uuid } }

@@ -116,3 +116,90 @@ pub async fn notify_access_revoked(
     transport.send(consumer_node_id, envelope.encode()).await?;
     Ok(())
 }
+
+/// Builds, signs, and sends an `AccessGranted` envelope to the consumer's node for a
+/// **grant-first push** (ADR-0025, UC-14, M8 T1 task j): a best-effort heads-up so the Consumer
+/// records a `PENDING_ACCEPT` `inbound_shares` row immediately instead of waiting on ledger
+/// sync. Never sent for a pull (`in_response_to.is_some()`) -- a request is its own acceptance,
+/// so that path still auto-pushes the transfer session proposal directly (task f), no
+/// accept-gate involved. Payload: `federation_study_id`, `grant_operation_id`, `from_org` (the
+/// Custodian, this node), and `expires_at` (RFC3339, or `None` for no TTL), SCALE-encoded.
+#[allow(clippy::too_many_arguments)]
+pub async fn notify_access_granted(
+    transport: &dyn TransportPort,
+    node_secret_key: &[u8],
+    sender_node_id: NodeId,
+    consumer_node_id: NodeId,
+    operation_id: OperationId,
+    federation_study_id: FederationStudyId,
+    grant_operation_id: OperationId,
+    from_org: OrganizationId,
+    expires_at: Option<String>,
+) -> Result<(), NotifyError> {
+    let payload = (
+        federation_study_id,
+        grant_operation_id,
+        from_org,
+        expires_at,
+    )
+        .encode();
+    let envelope = build_signed_envelope(
+        node_secret_key,
+        sender_node_id,
+        "AccessGranted",
+        operation_id,
+        payload,
+    )?;
+    transport.send(consumer_node_id, envelope.encode()).await?;
+    Ok(())
+}
+
+/// Builds, signs, and sends an `AcceptTransfer` envelope to the custodian's node (ADR-0025,
+/// UC-14, M8 T1 task k): the Consumer's operator decision that turns a `PENDING_ACCEPT`
+/// `inbound_shares` row into an actual transfer, triggering the Custodian to auto-push the
+/// transfer session proposal (reusing `GrantPusher`, same as the pull path). Payload: bare
+/// `grant_operation_id`, SCALE-encoded -- that's all the Custodian needs to look up the grant.
+pub async fn notify_accept_transfer(
+    transport: &dyn TransportPort,
+    node_secret_key: &[u8],
+    sender_node_id: NodeId,
+    custodian_node_id: NodeId,
+    operation_id: OperationId,
+    grant_operation_id: OperationId,
+) -> Result<(), NotifyError> {
+    let payload = grant_operation_id.encode();
+    let envelope = build_signed_envelope(
+        node_secret_key,
+        sender_node_id,
+        "AcceptTransfer",
+        operation_id,
+        payload,
+    )?;
+    transport.send(custodian_node_id, envelope.encode()).await?;
+    Ok(())
+}
+
+/// Builds, signs, and sends a `RejectTransfer` envelope to the custodian's node (ADR-0025,
+/// UC-14, M8 T1 task k): the Consumer's operator decision that a `PENDING_ACCEPT`
+/// `inbound_shares` row should not proceed, triggering the Custodian to revoke the grant (no
+/// transfer ever streams). Payload: bare `grant_operation_id`, SCALE-encoded, same shape as
+/// `notify_accept_transfer`.
+pub async fn notify_reject_transfer(
+    transport: &dyn TransportPort,
+    node_secret_key: &[u8],
+    sender_node_id: NodeId,
+    custodian_node_id: NodeId,
+    operation_id: OperationId,
+    grant_operation_id: OperationId,
+) -> Result<(), NotifyError> {
+    let payload = grant_operation_id.encode();
+    let envelope = build_signed_envelope(
+        node_secret_key,
+        sender_node_id,
+        "RejectTransfer",
+        operation_id,
+        payload,
+    )?;
+    transport.send(custodian_node_id, envelope.encode()).await?;
+    Ok(())
+}

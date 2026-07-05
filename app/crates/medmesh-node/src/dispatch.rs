@@ -12,9 +12,9 @@ use std::sync::{Arc, Mutex};
 
 use medmesh_core::{CustodianAccessState, FederationStudyId, NodeId, OperationId, OrganizationId};
 use medmesh_ports::{
-    AccessRequestStorePort, IdempotencyStorePort, LedgerPort, OutboxPort, PacsPort, PeerCachePort,
-    ReplayGuardPort, StudyStorePort, TransferPort, TransferSessionStorePort, TransportEvent,
-    TransportPort,
+    AccessRequestStorePort, GrantStorePort, IdempotencyStorePort, InboundShareStorePort,
+    LedgerPort, OutboxPort, PacsPort, PeerCachePort, ReplayGuardPort, StudyStorePort, TransferPort,
+    TransferSessionStorePort, TransportEvent, TransportPort,
 };
 use medmesh_protocol::{
     decode_hex, Envelope, TransferReceipt, TransferSessionAccept, TransferSessionProposal,
@@ -59,6 +59,15 @@ pub struct DispatchContext {
     /// verified receive (task h) -- the same `Arc` `GrantPusher` uses for the Custodian's
     /// export, not a second instance.
     pub pacs: Arc<dyn PacsPort>,
+    /// The Custodian's own record of grants it issued (M8 T1 UC-14, task k) -- resolves an
+    /// inbound `AcceptTransfer`/`RejectTransfer`'s `grant_operation_id` back to the study and
+    /// consumer node to re-address, since a push accept-gate decision can arrive long after the
+    /// synchronous grant call that minted it.
+    pub grants: Arc<dyn GrantStorePort>,
+    /// The Consumer's own queue of pending inbound pushes (M8 T1 UC-14, task j) -- a
+    /// grant-first `AccessGranted` notification creates a `PENDING_ACCEPT` row here instead of
+    /// streaming immediately (ADR-0025).
+    pub inbound_shares: Arc<dyn InboundShareStorePort>,
     pub own_org_id: OrganizationId,
     pub own_node_id: NodeId,
     pub node_secret_key: Arc<[u8; 32]>,
@@ -88,6 +97,8 @@ impl DispatchContext {
         outbox: Arc<dyn OutboxPort>,
         studies: Arc<dyn StudyStorePort>,
         pacs: Arc<dyn PacsPort>,
+        grants: Arc<dyn GrantStorePort>,
+        inbound_shares: Arc<dyn InboundShareStorePort>,
         own_org_id: OrganizationId,
         own_node_id: NodeId,
         node_secret_key: Arc<[u8; 32]>,
@@ -108,6 +119,8 @@ impl DispatchContext {
             outbox,
             studies,
             pacs,
+            grants,
+            inbound_shares,
             own_org_id,
             own_node_id,
             node_secret_key,
@@ -235,6 +248,15 @@ async fn handle_envelope(
         }
         "AccessRevoked" => {
             handle_access_revoked(ctx, from, envelope.operation_id, &envelope.payload).await?;
+        }
+        "AccessGranted" => {
+            handle_access_granted_notification(ctx, from, &envelope.payload).await?;
+        }
+        "AcceptTransfer" => {
+            handle_accept_transfer(ctx, from, &envelope.payload).await?;
+        }
+        "RejectTransfer" => {
+            handle_reject_transfer(ctx, from, &envelope.payload).await?;
         }
         other => {
             tracing::debug!(
@@ -563,5 +585,141 @@ async fn handle_access_revoked(
         %grant_operation_id,
         "managed study deleted and deletion acknowledged"
     );
+    Ok(())
+}
+
+/// Consumer side: a grant-first `AccessGranted` push offer arrived (ADR-0025, UC-14, task j).
+/// Records a `PENDING_ACCEPT` `inbound_shares` row instead of streaming immediately -- the
+/// operator must separately `AcceptTransfer`/`RejectTransfer` (or let the TTL expire, task l)
+/// before any bytes move.
+async fn handle_access_granted_notification(
+    ctx: &DispatchContext,
+    from: NodeId,
+    payload: &[u8],
+) -> anyhow::Result<()> {
+    let (federation_study_id, grant_operation_id, from_org, expires_at): (
+        FederationStudyId,
+        OperationId,
+        OrganizationId,
+        Option<String>,
+    ) = Decode::decode(&mut &payload[..])
+        .map_err(|e| anyhow::anyhow!("failed to decode AccessGranted payload: {e}"))?;
+
+    // `inbound_shares.federation_study_id` FK-references `studies`, but this Consumer never
+    // registered the Custodian's study -- seed a reconcilable placeholder, same pattern
+    // `handle_transfer_session_proposal` already uses for the same structural reason.
+    medmesh_storage::seed_placeholder_study(&ctx.db, federation_study_id, from_org)
+        .await
+        .map_err(|e| anyhow::anyhow!("failed to seed placeholder study: {e}"))?;
+
+    ctx.inbound_shares
+        .create(medmesh_ports::InboundShareRow {
+            grant_operation_id,
+            federation_study_id,
+            from_org,
+            custodian_node_id: from,
+            status: medmesh_core::InboundShareStatus::PendingAccept,
+            expires_at,
+            decided_by_user: None,
+        })
+        .await
+        .map_err(|e| anyhow::anyhow!("failed to create inbound_shares row: {e}"))?;
+
+    tracing::info!(
+        %from,
+        %grant_operation_id,
+        "recorded a pending inbound push awaiting accept/reject"
+    );
+    Ok(())
+}
+
+/// Custodian side: the Consumer accepted a push offer (ADR-0025, UC-14, task k). Triggers the
+/// same export -> propose -> send flow `GrantPusher::push_transfer` runs synchronously for a
+/// pull (task f) -- reused here, not duplicated, since a push's acceptance can arrive long after
+/// the original grant call returned.
+async fn handle_accept_transfer(
+    ctx: &DispatchContext,
+    from: NodeId,
+    payload: &[u8],
+) -> anyhow::Result<()> {
+    let grant_operation_id: OperationId = Decode::decode(&mut &payload[..])
+        .map_err(|e| anyhow::anyhow!("failed to decode AcceptTransfer payload: {e}"))?;
+
+    let grant = ctx
+        .grants
+        .get(grant_operation_id)
+        .await
+        .map_err(|e| anyhow::anyhow!("grants lookup failed: {e}"))?
+        .ok_or_else(|| anyhow::anyhow!("no local grant for {grant_operation_id}"))?;
+    let consumer_node_id = grant.consumer_node_id.ok_or_else(|| {
+        anyhow::anyhow!("grant {grant_operation_id} has no recorded consumer_node_id")
+    })?;
+
+    let pusher = crate::GrantPusher {
+        pacs: ctx.pacs.clone(),
+        studies: ctx.studies.clone(),
+        dispatch: ctx.clone(),
+        proposed_chunk_size_bytes: ctx.chunk_max,
+    };
+    medmesh_ports::GrantPushPort::push_transfer(
+        &pusher,
+        grant.federation_study_id,
+        grant_operation_id,
+        consumer_node_id,
+    )
+    .await
+    .map_err(|e| anyhow::anyhow!("push_transfer failed after accept: {e}"))?;
+
+    tracing::info!(%from, %grant_operation_id, "accepted push -- transfer session proposed");
+    Ok(())
+}
+
+/// Custodian side: the Consumer rejected a push offer, or its accept-gate TTL expired and the
+/// Consumer is treating that as a reject (task l) -- either way, ADR-0025's "auto-revokes" means
+/// committing the same on-ledger `AccessRevoked` UC-4 already provides (`RevokeAccessInput`,
+/// task i), not a new off-ledger mechanism.
+async fn handle_reject_transfer(
+    ctx: &DispatchContext,
+    from: NodeId,
+    payload: &[u8],
+) -> anyhow::Result<()> {
+    let grant_operation_id: OperationId = Decode::decode(&mut &payload[..])
+        .map_err(|e| anyhow::anyhow!("failed to decode RejectTransfer payload: {e}"))?;
+
+    let grant = ctx
+        .grants
+        .get(grant_operation_id)
+        .await
+        .map_err(|e| anyhow::anyhow!("grants lookup failed: {e}"))?
+        .ok_or_else(|| anyhow::anyhow!("no local grant for {grant_operation_id}"))?;
+
+    // Same "assumed ACTIVE" pattern `medmesh-api::admin::post_revoke` uses, now gated by the
+    // real persisted `GrantStatus` check the same way.
+    if grant.status != medmesh_core::GrantStatus::Active {
+        tracing::warn!(%grant_operation_id, "reject/expiry arrived for a grant that is already not ACTIVE -- ignoring");
+        return Ok(());
+    }
+
+    medmesh_application::revoke_access(
+        ctx.ledger.as_ref(),
+        ctx.outbox.as_ref(),
+        CustodianAccessState::Active,
+        medmesh_application::RevokeAccessInput {
+            operation_id: OperationId::new_v4(),
+            federation_study_id: grant.federation_study_id,
+            custodian_org_id: ctx.own_org_id,
+            consumer_org_id: grant.to_org,
+            grant_operation_id,
+        },
+    )
+    .await
+    .map_err(|e| anyhow::anyhow!("revoke_access failed: {e}"))?;
+
+    ctx.grants
+        .revoke(grant_operation_id)
+        .await
+        .map_err(|e| anyhow::anyhow!("failed to persist the grant revocation: {e}"))?;
+
+    tracing::info!(%from, %grant_operation_id, "push rejected/expired -- grant revoked");
     Ok(())
 }
