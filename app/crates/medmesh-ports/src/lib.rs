@@ -2,6 +2,7 @@
 //! only; `medmesh-application` depends on these traits, adapters implement them.
 
 mod access_request;
+mod grant_push;
 mod idempotency;
 mod inbound_share;
 mod ledger;
@@ -12,12 +13,14 @@ mod outbox;
 mod pacs;
 mod peer_cache;
 mod replay_guard;
+mod study;
 mod transfer;
 mod transfer_session;
 mod transport;
 mod workflow;
 
 pub use access_request::{AccessRequestRow, AccessRequestStoreError, AccessRequestStorePort};
+pub use grant_push::{GrantPushError, GrantPushPort};
 pub use idempotency::{IdempotencyError, IdempotencyStorePort};
 pub use inbound_share::{InboundShareRow, InboundShareStoreError, InboundShareStorePort};
 pub use ledger::{LedgerError, LedgerPort};
@@ -27,6 +30,7 @@ pub use outbox::{OutboxError, OutboxPort, PendingOperation};
 pub use pacs::{PacsError, PacsPort, PacsStudyMetadata};
 pub use peer_cache::{PeerCacheError, PeerCachePort, PeerCacheRow};
 pub use replay_guard::{ReplayGuardError, ReplayGuardPort};
+pub use study::{StudyRow, StudyStoreError, StudyStorePort};
 pub use transfer::{TransferError, TransferPort};
 pub use transfer_session::{
     TransferSessionRow, TransferSessionStoreError, TransferSessionStorePort,

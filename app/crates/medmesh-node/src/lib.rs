@@ -2,9 +2,11 @@
 //! implementations into `medmesh-application` (04_architecture.md §3).
 
 mod dispatch;
+mod grant_push;
 mod identity;
 
 use std::collections::HashSet;
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
@@ -14,10 +16,10 @@ use futures::StreamExt;
 use libp2p::multiaddr::Protocol;
 use libp2p::swarm::SwarmEvent;
 use libp2p::{Multiaddr, PeerId};
-use medmesh_config::{LogFormat, LogLevel, Networking, Observability, RawConfig};
+use medmesh_config::{LogFormat, LogLevel, Networking, Observability, PacsBackendType, RawConfig};
 use medmesh_core::NodeId;
 use medmesh_ledger::SubstrateLedger;
-use medmesh_ports::{LedgerPort, MembershipPort, TransportEvent};
+use medmesh_ports::{LedgerPort, MembershipPort, PacsPort, TransportEvent};
 use medmesh_transport::{
     run_node, Libp2pTransport, LifecycleContext, LocalIdentity, OutboundCommand,
 };
@@ -26,6 +28,7 @@ use tokio::sync::{broadcast, mpsc, Notify};
 use tokio::task::JoinHandle;
 
 pub use dispatch::DispatchContext;
+pub use grant_push::GrantPusher;
 
 /// How often the UC-9 background task polls the ledger's reachability and, once reachable,
 /// drains anything `pending_operations` queued while it was down.
@@ -106,6 +109,19 @@ pub async fn bootstrap(config: &RawConfig) -> anyhow::Result<BootedNode> {
 
     let org_signing_key = identity::load_org_signing_key(&config.node_identity)
         .context("failed to materialize org signing key")?;
+    let own_org_public_key_hex: String = org_signing_key
+        .verifying_key()
+        .to_bytes()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    medmesh_storage::seed_own_organization(
+        &db,
+        config.node_identity.organization_id,
+        &own_org_public_key_hex,
+    )
+    .await
+    .context("failed to seed this node's own organization row")?;
     // Never blocks on the consortium chain being reachable right now (UC-9): a node must
     // finish booting and keep serving local reads/writes even during a ledger outage. Writes
     // route through `submit_or_queue`, which checks `is_available()` itself; membership checks
@@ -198,6 +214,16 @@ pub async fn bootstrap(config: &RawConfig) -> anyhow::Result<BootedNode> {
     );
     dispatch::spawn_dispatch_coordinator(dispatch_ctx.clone());
 
+    let studies: Arc<dyn medmesh_ports::StudyStorePort> =
+        Arc::new(medmesh_storage::SqliteStudyStore::new(db.clone()));
+    let pacs = build_pacs_port(config)?;
+    let grant_push: Arc<dyn medmesh_ports::GrantPushPort> = Arc::new(GrantPusher {
+        pacs,
+        studies: studies.clone(),
+        dispatch: dispatch_ctx.clone(),
+        proposed_chunk_size_bytes: config.transport_limits.chunk_size_max_bytes,
+    });
+
     let admin_state = medmesh_api::AdminState {
         ledger,
         outbox,
@@ -208,6 +234,8 @@ pub async fn bootstrap(config: &RawConfig) -> anyhow::Result<BootedNode> {
         access_requests,
         transport: transport.clone(),
         node_secret_key,
+        studies,
+        grant_push,
     };
 
     let router = medmesh_api::router(health_state, admin_state);
@@ -286,6 +314,36 @@ fn spawn_peer_counter(mut events: broadcast::Receiver<TransportEvent>, peers: Ar
             peers.store(connected.len() as u32, Ordering::Relaxed);
         }
     });
+}
+
+/// Constructs the configured `PacsPort` backend (M5; wired for real use by M8 T1 task f's
+/// grant-auto-push). `auth_token_source` is optional per `config.schema.json` -- the mock
+/// backend never uses one.
+fn build_pacs_port(config: &RawConfig) -> anyhow::Result<Arc<dyn PacsPort>> {
+    let spool_dir = PathBuf::from(&config.transport_limits.spool_directory_path);
+    let auth_token = config
+        .pacs
+        .auth_token_source
+        .as_ref()
+        .map(|source| {
+            std::env::var(&source.env_var)
+                .with_context(|| format!("PACS auth token env var {} is not set", source.env_var))
+        })
+        .transpose()?;
+
+    Ok(match config.pacs.backend_type {
+        PacsBackendType::Mock => Arc::new(medmesh_pacs::MockPacs::new(spool_dir)),
+        PacsBackendType::Orthanc => Arc::new(medmesh_pacs::OrthancPacs::new(
+            config.pacs.base_url.clone(),
+            auth_token,
+            spool_dir,
+        )),
+        PacsBackendType::Dicomweb => Arc::new(medmesh_pacs::DicomWebPacs::new(
+            config.pacs.base_url.clone(),
+            auth_token,
+            spool_dir,
+        )),
+    })
 }
 
 fn parse_listen_addresses(networking: &Networking) -> anyhow::Result<Vec<Multiaddr>> {

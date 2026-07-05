@@ -1,0 +1,37 @@
+//! `StudyStorePort` (part of the `StoragePort` surface, `04_architecture.md` §4): local
+//! `studies` rows -- the Custodian's own record of what it registered. Needed to resolve a
+//! `federation_study_id` back to its local PACS reference when auto-pushing a grant (M8 T1
+//! UC-2/UC-3 task f) -- the ledger event never carries `local_pacs_reference` (PHI-adjacent,
+//! stays local per the PHI-routing invariant, `05_protocol_and_ledger.md`).
+
+use async_trait::async_trait;
+use medmesh_core::{FederationPatientId, FederationStudyId, OrganizationId};
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StudyRow {
+    pub federation_study_id: FederationStudyId,
+    pub local_pacs_reference: String,
+    pub custodian_org_id: OrganizationId,
+    pub modality: Option<String>,
+    pub source_pacs: String,
+    pub federation_patient_id: Option<FederationPatientId>,
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum StudyStoreError {
+    #[error("study store failure: {0}")]
+    Storage(String),
+}
+
+#[async_trait]
+pub trait StudyStorePort: Send + Sync {
+    /// Records a freshly registered study. Errors if `federation_study_id` already exists --
+    /// registration mints a fresh id every time (`medmesh-api::admin::post_studies`), so a
+    /// collision would indicate a bug upstream, not a legitimate re-registration.
+    async fn create(&self, row: StudyRow) -> Result<(), StudyStoreError>;
+
+    async fn get(
+        &self,
+        federation_study_id: FederationStudyId,
+    ) -> Result<Option<StudyRow>, StudyStoreError>;
+}

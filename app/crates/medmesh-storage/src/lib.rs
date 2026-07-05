@@ -11,9 +11,11 @@ mod migrate;
 mod outbox;
 mod peer_cache;
 mod replay_guard;
+mod study;
 mod transfer_session;
 mod workflow_store;
 
+use medmesh_core::OrganizationId;
 use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions};
 use sqlx::SqlitePool;
 
@@ -25,6 +27,7 @@ pub use ledger_sync::SqliteLedgerSyncStore;
 pub use outbox::SqliteOutbox;
 pub use peer_cache::SqlitePeerCache;
 pub use replay_guard::SqliteReplayGuard;
+pub use study::SqliteStudyStore;
 pub use transfer_session::SqliteTransferSessionStore;
 pub use workflow_store::SqliteWorkflowStore;
 
@@ -40,4 +43,29 @@ pub async fn init_db(sqlite_path: &str) -> Result<SqlitePool, StorageError> {
     let pool = SqlitePoolOptions::new().connect_with(options).await?;
     migrate::run_migrations(&pool).await?;
     Ok(pool)
+}
+
+/// Seeds this node's own organization row (trivially a `TRUSTED` member of itself) if one
+/// doesn't already exist. Needed before any local write that FK-references `organizations`
+/// (e.g. `studies.custodian_org_id`) -- ledger-derived membership sync (M7) only ever
+/// discovers *other* orgs via peer handshakes (`peer_cache.rs`'s own placeholder-seed), never
+/// this node's own, since a node never peers with itself.
+pub async fn seed_own_organization(
+    pool: &SqlitePool,
+    organization_id: OrganizationId,
+    public_key_hex: &str,
+) -> Result<(), StorageError> {
+    let now = chrono::Utc::now().to_rfc3339();
+    sqlx::query(
+        "INSERT INTO organizations (organization_id, name, public_key, trust_status, ledger_height, created_at)
+         VALUES (?, ?, ?, 'TRUSTED', 0, ?)
+         ON CONFLICT(organization_id) DO NOTHING",
+    )
+    .bind(organization_id.as_uuid().to_string())
+    .bind(format!("self-{organization_id}"))
+    .bind(public_key_hex)
+    .bind(&now)
+    .execute(pool)
+    .await?;
+    Ok(())
 }

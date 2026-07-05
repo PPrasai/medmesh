@@ -18,8 +18,9 @@ use medmesh_core::{
     OperationId, OrganizationId, TransferDirection,
 };
 use medmesh_ports::{
-    AccessRequestRow, AccessRequestStoreError, AccessRequestStorePort, InboundShareStoreError,
-    InboundShareStorePort, LedgerPort, OutboxPort, TransportPort,
+    AccessRequestRow, AccessRequestStoreError, AccessRequestStorePort, GrantPushPort,
+    InboundShareStoreError, InboundShareStorePort, LedgerPort, OutboxPort, StudyRow,
+    StudyStorePort, TransportPort,
 };
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -48,6 +49,13 @@ pub struct AdminState {
     /// This node's raw Ed25519 seed, used to sign P2P envelopes (ADR-0016) -- distinct from
     /// the libp2p `Keypair` derived from the same seed for swarm/noise transport identity.
     pub node_secret_key: Arc<[u8; 32]>,
+    /// This node's own record of what it registered (M8 T1 UC-2/UC-3 task f) -- resolves a
+    /// `federation_study_id` back to its local PACS reference for the grant auto-push.
+    pub studies: Arc<dyn StudyStorePort>,
+    /// Exports + proposes + sends a transfer session to the consumer's node the instant a grant
+    /// commits (confirmed design decision, M8 T1 task f). Best-effort: failure is logged, never
+    /// surfaced as a failed grant -- the just-committed `AccessGranted` event is authoritative.
+    pub grant_push: Arc<dyn GrantPushPort>,
 }
 
 /// Acting-user attribution (ADR-0032): the node has no session model of its own, so the caller
@@ -157,6 +165,30 @@ async fn post_studies(
     .await
     .map_err(workflow_err)?;
 
+    // Local-only record of what this node just registered -- needed later to resolve
+    // federation_study_id back to local_pacs_reference when auto-pushing a grant (M8 T1 task
+    // f). Unlike the ledger event, this write has no outage-tolerance story: it's always a
+    // local SQLite write, so a failure here is a real error, not a queueable one.
+    state
+        .studies
+        .create(StudyRow {
+            federation_study_id,
+            local_pacs_reference: input.local_pacs_reference.clone(),
+            custodian_org_id: state.own_org_id,
+            modality: input.modality.clone(),
+            source_pacs: input.source_pacs.clone(),
+            federation_patient_id: Some(federation_patient_id),
+        })
+        .await
+        .map_err(|e| {
+            (
+                StatusCode::BAD_GATEWAY,
+                Json(ErrorDto {
+                    error: e.to_string(),
+                }),
+            )
+        })?;
+
     Ok((
         StatusCode::CREATED,
         Json(StudyDto {
@@ -174,6 +206,10 @@ async fn post_studies(
 #[derive(Debug, Deserialize)]
 struct GrantAccessInputDto {
     consumer_org_id: Uuid,
+    /// Operator-supplied; no peer directory service exists yet (M8 T1 design decision). The
+    /// custodian auto-pushes a transfer session proposal here the instant the grant commits,
+    /// for both grant-first (UC-3) and request-first (UC-2).
+    consumer_node_id: Uuid,
     #[serde(default)]
     in_response_to: Option<Uuid>,
     /// Break-glass grant (ADR-0028); `false` for an ordinary operator-issued grant.
@@ -224,6 +260,26 @@ async fn post_grants(
     )
     .await
     .map_err(workflow_err)?;
+
+    // Best-effort auto-push (confirmed design decision, M8 T1 task f): the AccessGranted event
+    // just committed above is authoritative regardless of whether this export+propose+send
+    // succeeds (UC-9) -- a failure here never fails the grant itself.
+    if let Err(e) = state
+        .grant_push
+        .push_transfer(
+            FederationStudyId::from(federation_study_id),
+            operation_id,
+            NodeId::from(input.consumer_node_id),
+        )
+        .await
+    {
+        tracing::error!(
+            error = %e,
+            %federation_study_id,
+            consumer_node_id = %input.consumer_node_id,
+            "failed to auto-push the transfer session proposal after granting access"
+        );
+    }
 
     Ok((
         StatusCode::ACCEPTED,

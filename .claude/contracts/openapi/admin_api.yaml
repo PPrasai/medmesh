@@ -184,10 +184,11 @@ components:
         created_at: { type: string, format: date-time }
     GrantAccessInput:
       type: object
-      required: [consumer_org_id]
+      required: [consumer_org_id, consumer_node_id]
       additionalProperties: false
       properties:
         consumer_org_id: { type: string, format: uuid }
+        consumer_node_id: { type: string, format: uuid, description: "Operator-supplied; no peer directory service exists yet (M8 T1). The custodian auto-pushes a transfer session proposal here the instant the grant commits (grant-first UC-3 and request-first UC-2 alike)." }
         in_response_to: { type: string, format: uuid, nullable: true, description: "TransferRequested operation_id (request-first) or null (grant-first). ADR-0002." }
         emergency: { type: boolean, default: false, description: "Break-glass grant (ADR-0028)." }
         reason_for_access_hash: { type: string, pattern: "^[0-9a-f]{64}$", nullable: true, description: "Optional hash of the local reason-for-access record (ADR-0029, default off)." }

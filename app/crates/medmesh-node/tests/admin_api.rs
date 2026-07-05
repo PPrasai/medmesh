@@ -149,10 +149,11 @@ async fn authorized_register_then_grant_succeed_and_missing_token_is_rejected() 
 
     // Authorized POST /studies/{id}/grants grants a consumer access.
     let consumer_org_id = "00000000-0000-0000-0000-0000000000c1";
+    let consumer_node_id = "00000000-0000-0000-0000-0000000000d1";
     let grant_response = client
         .post(format!("{base}/studies/{federation_study_id}/grants"))
         .bearer_auth("test-admin-token-t5")
-        .json(&json!({ "consumer_org_id": consumer_org_id }))
+        .json(&json!({ "consumer_org_id": consumer_org_id, "consumer_node_id": consumer_node_id }))
         .send()
         .await
         .expect("request completes");

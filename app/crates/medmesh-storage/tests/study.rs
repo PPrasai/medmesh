@@ -1,0 +1,73 @@
+//! `SqliteStudyStore` round-trips a `studies` row (M8 T1 UC-2/UC-3 task f): the Custodian's own
+//! record of what it registered, needed to resolve a `federation_study_id` back to its local
+//! PACS reference when auto-pushing a grant.
+
+use medmesh_core::{FederationPatientId, FederationStudyId, OrganizationId};
+use medmesh_ports::{StudyRow, StudyStorePort};
+use medmesh_storage::{init_db, SqliteStudyStore};
+
+fn temp_db_path(name: &str) -> std::path::PathBuf {
+    let mut path = std::env::temp_dir();
+    path.push(format!(
+        "medmesh_test_{name}_{}_{}.sqlite",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    path
+}
+
+async fn seed_org(pool: &sqlx::SqlitePool, org: OrganizationId) {
+    sqlx::query(
+        "INSERT INTO organizations (organization_id, name, public_key, trust_status, ledger_height, created_at)
+         VALUES (?, 'seed-org', 'aa', 'TRUSTED', 0, ?)",
+    )
+    .bind(org.as_uuid().to_string())
+    .bind(chrono::Utc::now().to_rfc3339())
+    .execute(pool)
+    .await
+    .expect("seed org");
+}
+
+#[tokio::test]
+async fn created_study_round_trips_and_an_unknown_study_is_none() {
+    let path = temp_db_path("study_roundtrip");
+    let pool = init_db(path.to_str().unwrap()).await.expect("init_db");
+    let store = SqliteStudyStore::new(pool.clone());
+
+    let custodian = OrganizationId::new_v4();
+    seed_org(&pool, custodian).await;
+    let study_id = FederationStudyId::new_v4();
+    let patient_id = FederationPatientId::new_v4();
+
+    store
+        .create(StudyRow {
+            federation_study_id: study_id,
+            local_pacs_reference: "orthanc-id-1".to_string(),
+            custodian_org_id: custodian,
+            modality: Some("CT".to_string()),
+            source_pacs: "orthanc-a".to_string(),
+            federation_patient_id: Some(patient_id),
+        })
+        .await
+        .expect("create succeeds");
+
+    let fetched = store
+        .get(study_id)
+        .await
+        .unwrap()
+        .expect("study was created");
+    assert_eq!(fetched.local_pacs_reference, "orthanc-id-1");
+    assert_eq!(fetched.custodian_org_id, custodian);
+    assert_eq!(fetched.modality.as_deref(), Some("CT"));
+    assert_eq!(fetched.source_pacs, "orthanc-a");
+    assert_eq!(fetched.federation_patient_id, Some(patient_id));
+
+    let unknown = store.get(FederationStudyId::new_v4()).await.unwrap();
+    assert!(unknown.is_none());
+
+    pool.close().await;
+    let _ = std::fs::remove_file(&path);
+}
