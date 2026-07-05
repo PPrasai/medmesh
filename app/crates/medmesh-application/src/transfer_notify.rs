@@ -89,3 +89,30 @@ pub async fn notify_request_transfer(
     transport.send(custodian_node_id, envelope.encode()).await?;
     Ok(())
 }
+
+/// Builds, signs, and sends an `AccessRevoked` envelope to the consumer's node (UC-4, M8 T1
+/// task i): a best-effort heads-up so the Consumer deletes its managed copy and commits
+/// `DeletionAcknowledged` promptly instead of waiting on ledger sync (not built yet). Payload
+/// mirrors the `AccessRevoked` event it accompanies (same `operation_id`, matched by
+/// `medmesh-node`'s inbound dispatcher) -- `federation_study_id` + `grant_operation_id`,
+/// SCALE-encoded.
+pub async fn notify_access_revoked(
+    transport: &dyn TransportPort,
+    node_secret_key: &[u8],
+    sender_node_id: NodeId,
+    consumer_node_id: NodeId,
+    operation_id: OperationId,
+    federation_study_id: FederationStudyId,
+    grant_operation_id: OperationId,
+) -> Result<(), NotifyError> {
+    let payload = (federation_study_id, grant_operation_id).encode();
+    let envelope = build_signed_envelope(
+        node_secret_key,
+        sender_node_id,
+        "AccessRevoked",
+        operation_id,
+        payload,
+    )?;
+    transport.send(consumer_node_id, envelope.encode()).await?;
+    Ok(())
+}

@@ -30,6 +30,7 @@ fn row_to_study(row: sqlx::sqlite::SqliteRow) -> Result<StudyRow, StudyStoreErro
     let custodian_org_id: String = row.try_get("custodian_org_id").map_err(storage_err)?;
     let federation_patient_id: Option<String> =
         row.try_get("federation_patient_id").map_err(storage_err)?;
+    let tombstoned: i64 = row.try_get("tombstoned").map_err(storage_err)?;
 
     Ok(StudyRow {
         federation_study_id: FederationStudyId::from(parse_uuid(&federation_study_id)?),
@@ -40,11 +41,12 @@ fn row_to_study(row: sqlx::sqlite::SqliteRow) -> Result<StudyRow, StudyStoreErro
         federation_patient_id: federation_patient_id
             .map(|s| parse_uuid(&s).map(FederationPatientId::from))
             .transpose()?,
+        tombstoned: tombstoned != 0,
     })
 }
 
 const SELECT_COLUMNS: &str = "federation_study_id, local_pacs_reference, custodian_org_id,
-     modality, source_pacs, federation_patient_id";
+     modality, source_pacs, federation_patient_id, tombstoned";
 
 #[async_trait]
 impl StudyStorePort for SqliteStudyStore {
@@ -97,6 +99,22 @@ impl StudyStorePort for SqliteStudyStore {
         .execute(&self.pool)
         .await
         .map_err(storage_err)?;
+
+        if result.rows_affected() == 0 {
+            return Err(StudyStoreError::NotFound(federation_study_id));
+        }
+        Ok(())
+    }
+
+    async fn tombstone(
+        &self,
+        federation_study_id: FederationStudyId,
+    ) -> Result<(), StudyStoreError> {
+        let result = sqlx::query("UPDATE studies SET tombstoned = 1 WHERE federation_study_id = ?")
+            .bind(federation_study_id.as_uuid().to_string())
+            .execute(&self.pool)
+            .await
+            .map_err(storage_err)?;
 
         if result.rows_affected() == 0 {
             return Err(StudyStoreError::NotFound(federation_study_id));

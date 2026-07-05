@@ -10,8 +10,9 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use medmesh_application::{
-    grant_access, notify_request_transfer, register_study, request_transfer, revoke_access,
-    GrantAccessInput, RegisterStudyInput, RequestTransferInput, RevokeAccessInput, WorkflowError,
+    grant_access, notify_access_revoked, notify_request_transfer, register_study, request_transfer,
+    revoke_access, GrantAccessInput, RegisterStudyInput, RequestTransferInput, RevokeAccessInput,
+    WorkflowError,
 };
 use medmesh_core::{
     CustodianAccessState, FederationPatientId, FederationStudyId, GrantStatus, InboundShareStatus,
@@ -182,6 +183,7 @@ async fn post_studies(
             modality: input.modality.clone(),
             source_pacs: input.source_pacs.clone(),
             federation_patient_id: Some(federation_patient_id),
+            tombstoned: false,
         })
         .await
         .map_err(|e| {
@@ -342,10 +344,19 @@ fn grant_store_err(e: GrantStoreError) -> (StatusCode, Json<ErrorDto>) {
     )
 }
 
+#[derive(Debug, Deserialize)]
+struct RevokeInputDto {
+    /// Operator-supplied; no peer directory service exists yet (M8 T1 task i, same design
+    /// decision as `GrantAccessInputDto`). Best-effort P2P heads-up so the Consumer deletes its
+    /// managed copy promptly instead of waiting on ledger sync (not built yet).
+    consumer_node_id: Uuid,
+}
+
 async fn post_revoke(
     State(state): State<AdminState>,
     headers: HeaderMap,
     Path(grant_id): Path<Uuid>,
+    Json(input): Json<RevokeInputDto>,
 ) -> Result<(StatusCode, Json<GrantDto>), (StatusCode, Json<ErrorDto>)> {
     check_auth(&headers, &state.admin_token)?;
 
@@ -362,6 +373,7 @@ async fn post_revoke(
         return Err(grant_store_err(GrantStoreError::NotActive(grant_id)));
     }
 
+    let operation_id = OperationId::new_v4();
     // The custodian lifecycle FSM only allows RevokeAccess from ACTIVE (`access_lifecycle.rs`);
     // `access_grants.status` doesn't distinguish GRANTED (pre-transfer) from ACTIVE
     // (post-transfer) the way `CustodianAccessState` does, so this assumes ACTIVE -- same
@@ -372,7 +384,7 @@ async fn post_revoke(
         state.outbox.as_ref(),
         CustodianAccessState::Active,
         RevokeAccessInput {
-            operation_id: OperationId::new_v4(),
+            operation_id,
             federation_study_id: grant.federation_study_id,
             custodian_org_id: state.own_org_id,
             consumer_org_id: grant.to_org,
@@ -389,8 +401,30 @@ async fn post_revoke(
         .await
         .map_err(grant_store_err)?;
 
+    // Best-effort auto-notify (UC-4, task i, same "ledger event is authoritative, push is
+    // best-effort" pattern as task (f)'s grant auto-push): the AccessRevoked event just
+    // committed above is authoritative regardless of whether this notify succeeds.
+    if let Err(e) = notify_access_revoked(
+        state.transport.as_ref(),
+        state.node_secret_key.as_ref().as_slice(),
+        state.own_node_id,
+        NodeId::from(input.consumer_node_id),
+        operation_id,
+        grant.federation_study_id,
+        grant_id,
+    )
+    .await
+    {
+        tracing::error!(
+            error = %e,
+            %grant_id,
+            consumer_node_id = %input.consumer_node_id,
+            "failed to notify the consumer of the revoked grant"
+        );
+    }
+
     Ok((
-        StatusCode::OK,
+        StatusCode::ACCEPTED,
         Json(GrantDto {
             grant_id: grant_id.as_uuid(),
             federation_study_id: grant.federation_study_id.as_uuid(),

@@ -15,7 +15,9 @@ pub use ledger_derivation::{
 };
 pub use pending_ledger::{drain_pending, submit_or_queue, PendingLedgerError, SubmitOutcome};
 pub use service::AppService;
-pub use transfer_notify::{build_signed_envelope, notify_request_transfer, NotifyError};
+pub use transfer_notify::{
+    build_signed_envelope, notify_access_revoked, notify_request_transfer, NotifyError,
+};
 pub use transfer_workflows::{
     handle_request_transfer_notification, handle_transfer_receipt, TransferWorkflowError,
 };

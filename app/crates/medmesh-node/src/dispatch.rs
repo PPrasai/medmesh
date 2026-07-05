@@ -10,7 +10,7 @@
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
-use medmesh_core::{CustodianAccessState, NodeId, OperationId, OrganizationId};
+use medmesh_core::{CustodianAccessState, FederationStudyId, NodeId, OperationId, OrganizationId};
 use medmesh_ports::{
     AccessRequestStorePort, IdempotencyStorePort, LedgerPort, OutboxPort, PacsPort, PeerCachePort,
     ReplayGuardPort, StudyStorePort, TransferPort, TransferSessionStorePort, TransportEvent,
@@ -232,6 +232,9 @@ async fn handle_envelope(
         }
         "TransferReceipt" => {
             handle_transfer_receipt(ctx, from, &envelope.payload).await?;
+        }
+        "AccessRevoked" => {
+            handle_access_revoked(ctx, from, envelope.operation_id, &envelope.payload).await?;
         }
         other => {
             tracing::debug!(
@@ -499,6 +502,66 @@ async fn handle_transfer_receipt(
         %from,
         grant_operation_id = %receipt.grant_operation_id,
         "transfer completed and verified"
+    );
+    Ok(())
+}
+
+/// Consumer side: the Custodian revoked access (UC-4, task i) -- a best-effort P2P heads-up so
+/// the Consumer deletes its managed copy and commits `DeletionAcknowledged` promptly instead of
+/// waiting on ledger sync (not built yet). Deletes the local managed copy, tombstones the
+/// `studies` row, then commits a signed `DeletionAcknowledged` referencing the revocation.
+async fn handle_access_revoked(
+    ctx: &DispatchContext,
+    from: NodeId,
+    operation_id: OperationId,
+    payload: &[u8],
+) -> anyhow::Result<()> {
+    let (federation_study_id, grant_operation_id): (FederationStudyId, OperationId) =
+        Decode::decode(&mut &payload[..])
+            .map_err(|e| anyhow::anyhow!("failed to decode AccessRevoked payload: {e}"))?;
+
+    let study = ctx
+        .studies
+        .get(federation_study_id)
+        .await
+        .map_err(|e| anyhow::anyhow!("studies lookup failed: {e}"))?
+        .ok_or_else(|| {
+            anyhow::anyhow!(
+                "no local studies row for {federation_study_id} -- cannot revoke a study never imported"
+            )
+        })?;
+
+    ctx.pacs
+        .delete(&study.local_pacs_reference)
+        .await
+        .map_err(|e| anyhow::anyhow!("failed to delete the managed study from local PACS: {e}"))?;
+
+    ctx.studies
+        .tombstone(federation_study_id)
+        .await
+        .map_err(|e| anyhow::anyhow!("failed to tombstone the studies row: {e}"))?;
+
+    // Same "assumed" pattern as `handle_transfer_receipt`'s `CustodianAccessState::Granted` --
+    // no ledger-sync-derived lifecycle query exists yet, so this handler assumes the
+    // AccessRevoked event that just arrived is exactly the transition it's responding to.
+    let (_next_state, _outcome) = medmesh_application::acknowledge_deletion(
+        ctx.ledger.as_ref(),
+        ctx.outbox.as_ref(),
+        CustodianAccessState::Revoked,
+        medmesh_application::DeletionAckInput {
+            operation_id: OperationId::new_v4(),
+            federation_study_id,
+            consumer_org_id: ctx.own_org_id,
+            revocation_operation_id: operation_id,
+        },
+    )
+    .await
+    .map_err(|e| anyhow::anyhow!("acknowledge_deletion failed: {e}"))?;
+
+    tracing::info!(
+        %from,
+        %grant_operation_id,
+        "managed study deleted and deletion acknowledged"
     );
     Ok(())
 }

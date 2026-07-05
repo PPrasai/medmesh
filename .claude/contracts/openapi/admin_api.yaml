@@ -67,10 +67,16 @@ paths:
       operationId: revokeAccess
       parameters:
         - { name: grantId, in: path, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/RevokeAccessInput" }
       responses:
         "202": { description: Revocation accepted and queued, content: { application/json: { schema: { $ref: "#/components/schemas/Grant" } } } }
         "401": { description: Unauthorized, content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
         "404": { description: Unknown/!active grant, content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
+        "409": { description: Grant is not ACTIVE (already revoked/expired), content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
   /inbound-shares/{grantOperationId}/accept:
     post:
       summary: Accept a pending inbound push (push accept-gate, ADR-0025, M6 T5)
@@ -192,6 +198,12 @@ components:
         in_response_to: { type: string, format: uuid, nullable: true, description: "TransferRequested operation_id (request-first) or null (grant-first). ADR-0002." }
         emergency: { type: boolean, default: false, description: "Break-glass grant (ADR-0028)." }
         reason_for_access_hash: { type: string, pattern: "^[0-9a-f]{64}$", nullable: true, description: "Optional hash of the local reason-for-access record (ADR-0029, default off)." }
+    RevokeAccessInput:
+      type: object
+      required: [consumer_node_id]
+      additionalProperties: false
+      properties:
+        consumer_node_id: { type: string, format: uuid, description: "Operator-supplied; no peer directory service exists yet (M8 T1 task i, same design decision as GrantAccessInput). Best-effort P2P heads-up so the Consumer deletes its managed copy promptly instead of waiting on ledger sync (not built yet)." }
     Grant:
       type: object
       required: [grant_id, federation_study_id, to_org, status, granted_at, emergency]

@@ -174,6 +174,7 @@ async fn authorized_register_grant_and_revoke_succeed_and_missing_token_is_rejec
             "{base}/grants/00000000-0000-0000-0000-000000000000/revoke"
         ))
         .bearer_auth("test-admin-token-t5")
+        .json(&json!({ "consumer_node_id": consumer_node_id }))
         .send()
         .await
         .expect("request completes");
@@ -183,10 +184,11 @@ async fn authorized_register_grant_and_revoke_succeed_and_missing_token_is_rejec
     let revoke_response = client
         .post(format!("{base}/grants/{grant_id}/revoke"))
         .bearer_auth("test-admin-token-t5")
+        .json(&json!({ "consumer_node_id": consumer_node_id }))
         .send()
         .await
         .expect("request completes");
-    assert_eq!(revoke_response.status(), 200);
+    assert_eq!(revoke_response.status(), 202);
     let revoked: Value = revoke_response.json().await.expect("JSON body");
     assert_eq!(revoked["grant_id"], grant_id);
     assert_eq!(revoked["status"], "REVOKED");
@@ -196,6 +198,7 @@ async fn authorized_register_grant_and_revoke_succeed_and_missing_token_is_rejec
     let double_revoke = client
         .post(format!("{base}/grants/{grant_id}/revoke"))
         .bearer_auth("test-admin-token-t5")
+        .json(&json!({ "consumer_node_id": consumer_node_id }))
         .send()
         .await
         .expect("request completes");

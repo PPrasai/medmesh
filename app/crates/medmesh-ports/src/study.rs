@@ -15,6 +15,9 @@ pub struct StudyRow {
     pub modality: Option<String>,
     pub source_pacs: String,
     pub federation_patient_id: Option<FederationPatientId>,
+    /// Logical delete (`db_schema.sql`) on managed-copy removal (UC-4, M8 T1 task i) -- always
+    /// `false` for a freshly created row.
+    pub tombstoned: bool,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -46,5 +49,13 @@ pub trait StudyStorePort: Send + Sync {
         &self,
         federation_study_id: FederationStudyId,
         local_pacs_reference: String,
+    ) -> Result<(), StudyStoreError>;
+
+    /// Marks a study's local managed copy removed (UC-4, M8 T1 task i): the Consumer calls this
+    /// after `PacsPort::delete` succeeds, following a revoke notification. Errors `NotFound` if
+    /// no row exists for `federation_study_id`.
+    async fn tombstone(
+        &self,
+        federation_study_id: FederationStudyId,
     ) -> Result<(), StudyStoreError>;
 }
