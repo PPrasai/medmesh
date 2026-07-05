@@ -89,6 +89,14 @@ Task order (each its own commit, acceptance named up front):
   `transfer_grant_first.rs` (UC-3: same, skipping the request step, asserting **no**
   `TransferRequested` is present). These are the acceptance checks T1's own entry above already
   names for UC-2/UC-3.
+  - **Seam bug found + fixed (ADR-0050):** the first real run of `transfer_request_first.rs`
+    against the live dev ledger proved `TransferCompleted` was rejected with
+    `MissingDualSignature` on every real P2P-driven transfer -- `TransferReceipt` had no
+    `operation_id` field, so `consumer_receipt_signature` never covered the exact byte layout
+    `pallet_medmesh_ledger::complete_transfer` verifies. Fixed by adding `operation_id` to
+    `TransferReceipt` (`transfer_session.schema.json`) and aligning
+    `medmesh-protocol`/`medmesh-node::dispatch`/`medmesh-application` to sign and verify that
+    exact tuple. Exactly the class of bug this task exists to catch (CLAUDE.md §3a).
 
 ### T2 — Operational readiness: health, metrics, audit, diagnostics
 - **Precondition:** T1.

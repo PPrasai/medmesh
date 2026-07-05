@@ -10,6 +10,39 @@ ledger spike). These decisions are binding on the specs, contracts, and plans in
 
 ---
 
+## 2026-07-05 — ADR-0050 — `TransferReceipt` carries `operation_id`; its signature covers the pallet's exact `complete_transfer` byte layout
+- Context: M8 T1 task (g)'s real two-node integration test (the seam-catcher this milestone
+  exists to run) drove a genuine `TransferRequested → AccessGranted → TransferCompleted`
+  sequence through the real dispatch coordinator against the live `--dev` ledger, and every
+  real `TransferCompleted` was rejected with `MissingDualSignature`. Root cause: the pallet's
+  `complete_transfer` extrinsic (`app/ledger-node/pallets/medmesh-ledger/src/lib.rs`) verifies
+  `consumer_receipt_signature` against `(b"TransferCompleted", operation_id,
+  federation_study_id, grant_operation_id, transfer_integrity_hash).encode()` — but
+  `TransferReceipt` (`transfer_session.schema.json`) had no `operation_id` field at all, and
+  `medmesh-protocol`'s `TransferReceipt::signable_bytes()` signed an unrelated tuple
+  (`federation_study_id, grant_operation_id, verified_integrity_hash, consumer_org_id`, no
+  prefix tag, no `operation_id`). The Consumer already mints the relevant `operation_id`
+  (`dispatch.rs::send_transfer_receipt`'s `OperationId::new_v4()`, reused as the envelope's
+  `operation_id`) — it just never flowed into what got signed, so the mismatch wasn't a
+  timing/ordering problem, just a missing field.
+- Decision: add a required `operation_id` field to `TransferReceipt`
+  (`transfer_session.schema.json`); the Consumer signs `(b"TransferCompleted", operation_id,
+  federation_study_id, grant_operation_id, transfer_integrity_hash_bytes)` — byte-for-byte the
+  same tuple the pallet checks — and reuses that same `operation_id` for the envelope; the
+  Custodian verifies against the identical tuple using the `operation_id` it already receives
+  via the envelope, then commits `TransferCompleted` with that same id. No pallet/Docker
+  rebuild required — the pallet's contract was already correct; the app-layer wire contract was
+  the gap.
+- Why: the pallet is the fixed, already-built ground truth (M7, spike-first per ADR-0017); the
+  minimal correct fix closes the gap on the side that was actually wrong, without touching a
+  deployed contract.
+- Rules out: redesigning `complete_transfer`'s verification to drop `operation_id` from the
+  signed message (bigger blast radius, touches the one part of the system that's spike-first
+  by design); silently reusing `signable_bytes()`'s old shape.
+- Status: accepted
+
+---
+
 ## 2026-07-04 — ADR-0049 — PROPOSED: Clock authority for TTLs (accept / emergency / grant)
 - Context: `sharing.push_accept_ttl_ms`, `sharing.emergency_access_ttl_ms`, and
   `sharing.grant_ttl_ms` all gate time-boxed access, but expiry is evaluated across two

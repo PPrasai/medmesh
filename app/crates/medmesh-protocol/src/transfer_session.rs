@@ -32,36 +32,43 @@ pub struct TransferSessionAccept {
 
 #[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
 pub struct TransferReceipt {
+    /// Minted by the Consumer (ADR-0050) and reused verbatim as both the envelope's own
+    /// `operation_id` and the eventual `TransferCompleted` ledger event's `operation_id` --
+    /// never regenerated downstream. Required so `consumer_receipt_signature` can cover the
+    /// exact byte layout `pallet_medmesh_ledger::complete_transfer` verifies, which embeds this
+    /// id.
+    pub operation_id: OperationId,
     pub federation_study_id: FederationStudyId,
     pub grant_operation_id: OperationId,
     pub verified_integrity_hash: String,
     pub consumer_org_id: OrganizationId,
     /// Ed25519 signature (hex), by the Consumer's org key (ADR-0011), over `signable_bytes()`
-    /// (M8 T1 UC-2/UC-3). The Custodian verifies it against the same org's ledger-registered
-    /// public key before embedding it as `TransferCompleted.consumer_receipt_signature`
-    /// (dual-signature non-repudiation).
+    /// (M8 T1 UC-2/UC-3, ADR-0050). The Custodian verifies it against the same org's
+    /// ledger-registered public key before embedding it as
+    /// `TransferCompleted.consumer_receipt_signature` (dual-signature non-repudiation).
     pub consumer_receipt_signature: String,
 }
 
-/// Mirrors `TransferReceipt` minus the signature itself -- the exact bytes that get signed,
-/// same pattern as `Envelope::signable_bytes`/`SignablePart`.
-#[derive(Encode)]
-struct ReceiptSignablePart<'a> {
-    federation_study_id: FederationStudyId,
-    grant_operation_id: OperationId,
-    verified_integrity_hash: &'a str,
-    consumer_org_id: OrganizationId,
-}
-
 impl TransferReceipt {
-    pub fn signable_bytes(&self) -> Vec<u8> {
-        ReceiptSignablePart {
-            federation_study_id: self.federation_study_id,
-            grant_operation_id: self.grant_operation_id,
-            verified_integrity_hash: &self.verified_integrity_hash,
-            consumer_org_id: self.consumer_org_id,
-        }
-        .encode()
+    /// The exact byte layout `pallet_medmesh_ledger::complete_transfer` verifies
+    /// `consumer_receipt_signature` against (ADR-0050): `(b"TransferCompleted", operation_id,
+    /// federation_study_id, grant_operation_id, transfer_integrity_hash)`, SCALE-encoded as a
+    /// tuple of fixed-size byte arrays exactly like the pallet's own `.encode()` call and
+    /// `SubstrateLedger::submit`'s `TransferCompleted` branch -- not `TransferReceipt`'s own
+    /// derived `Encode` (which is the wire shape for the whole message, a different concern).
+    pub fn signable_bytes(&self) -> Result<Vec<u8>, crate::signature::SignatureError> {
+        let hash_bytes = crate::signature::decode_hex(&self.verified_integrity_hash)?;
+        let hash: [u8; 32] = hash_bytes
+            .try_into()
+            .map_err(|_| crate::signature::SignatureError::MalformedSignature)?;
+        Ok((
+            b"TransferCompleted",
+            self.operation_id.as_uuid().into_bytes(),
+            self.federation_study_id.as_uuid().into_bytes(),
+            self.grant_operation_id.as_uuid().into_bytes(),
+            hash,
+        )
+            .encode())
     }
 }
 
@@ -89,19 +96,37 @@ mod tests {
             .to_bytes();
 
         let mut receipt = TransferReceipt {
+            operation_id: OperationId::new_v4(),
             federation_study_id: FederationStudyId::new_v4(),
             grant_operation_id: OperationId::new_v4(),
             verified_integrity_hash: "a".repeat(64),
             consumer_org_id: OrganizationId::new_v4(),
             consumer_receipt_signature: String::new(),
         };
-        let signature = sign_ed25519(&secret, &receipt.signable_bytes()).unwrap();
+        let signature = sign_ed25519(&secret, &receipt.signable_bytes().unwrap()).unwrap();
         receipt.consumer_receipt_signature = signature.iter().map(|b| format!("{b:02x}")).collect();
 
-        assert!(verify_ed25519(&public_key, &receipt.signable_bytes(), &signature).unwrap());
+        assert!(
+            verify_ed25519(&public_key, &receipt.signable_bytes().unwrap(), &signature).unwrap()
+        );
 
         receipt.verified_integrity_hash = "b".repeat(64);
-        assert!(!verify_ed25519(&public_key, &receipt.signable_bytes(), &signature).unwrap());
+        assert!(
+            !verify_ed25519(&public_key, &receipt.signable_bytes().unwrap(), &signature).unwrap()
+        );
+    }
+
+    #[test]
+    fn signable_bytes_rejects_malformed_hex_hash() {
+        let receipt = TransferReceipt {
+            operation_id: OperationId::new_v4(),
+            federation_study_id: FederationStudyId::new_v4(),
+            grant_operation_id: OperationId::new_v4(),
+            verified_integrity_hash: "not-hex".to_string(),
+            consumer_org_id: OrganizationId::new_v4(),
+            consumer_receipt_signature: String::new(),
+        };
+        assert!(receipt.signable_bytes().is_err());
     }
 
     #[test]

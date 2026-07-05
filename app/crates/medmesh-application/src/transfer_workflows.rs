@@ -72,7 +72,6 @@ pub async fn handle_transfer_receipt(
     ledger: &dyn LedgerPort,
     outbox: &dyn OutboxPort,
     current_custodian_state: CustodianAccessState,
-    operation_id: OperationId,
     custodian_org_id: OrganizationId,
     consumer_public_key: &[u8],
     receipt: &TransferReceipt,
@@ -80,19 +79,23 @@ pub async fn handle_transfer_receipt(
     let signature_bytes = decode_hex(&receipt.consumer_receipt_signature)?;
     let valid = verify_ed25519(
         consumer_public_key,
-        &receipt.signable_bytes(),
+        &receipt.signable_bytes()?,
         &signature_bytes,
     )?;
     if !valid {
         return Err(TransferWorkflowError::InvalidReceiptSignature);
     }
 
+    // `receipt.operation_id` (ADR-0050) is the single source of truth for the TransferCompleted
+    // ledger event's operation_id -- it's the exact id the Consumer's signature covers, so
+    // reusing any other value here would desync the signed message from what's actually
+    // committed and reintroduce the bug ADR-0050 fixed.
     let (next_state, outcome) = commit_transfer_completed(
         ledger,
         outbox,
         current_custodian_state,
         TransferCompletedInput {
-            operation_id,
+            operation_id: receipt.operation_id,
             federation_study_id: receipt.federation_study_id,
             custodian_org_id,
             consumer_org_id: receipt.consumer_org_id,

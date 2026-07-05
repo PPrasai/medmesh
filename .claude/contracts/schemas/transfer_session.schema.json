@@ -40,15 +40,16 @@
 
     "TransferReceipt": {
       "type": "object",
-      "description": "Receiver (Consumer) → sender, AFTER verifying the recomputed hash matches and importing to Orthanc. The Custodian verifies this receipt, then commits the dual-signed TransferCompleted ledger event (spec 05 §6). On hash mismatch the Consumer sends NO receipt and the session fails (UC-6).",
+      "description": "Receiver (Consumer) → sender, AFTER verifying the recomputed hash matches and importing to Orthanc. The Custodian verifies this receipt, then commits the dual-signed TransferCompleted ledger event (spec 05 §6) reusing operation_id as-is. On hash mismatch the Consumer sends NO receipt and the session fails (UC-6).",
       "additionalProperties": false,
-      "required": ["federation_study_id", "grant_operation_id", "verified_integrity_hash", "consumer_org_id", "consumer_receipt_signature"],
+      "required": ["operation_id", "federation_study_id", "grant_operation_id", "verified_integrity_hash", "consumer_org_id", "consumer_receipt_signature"],
       "properties": {
+        "operation_id": { "$ref": "#/$defs/Uuid", "description": "The id the Consumer mints for this TransferCompleted (ADR-0050) -- reused verbatim as the envelope's own operation_id and as the ledger event's operation_id, never regenerated downstream. Required so consumer_receipt_signature can cover the exact byte layout pallet_medmesh_ledger::complete_transfer verifies: (b\"TransferCompleted\", operation_id, federation_study_id, grant_operation_id, transfer_integrity_hash)." },
         "federation_study_id": { "$ref": "#/$defs/Uuid" },
         "grant_operation_id": { "$ref": "#/$defs/Uuid" },
         "verified_integrity_hash": { "$ref": "#/$defs/Sha256Hex", "description": "The hash the Consumer computed and confirmed equal to the proposal's expected_integrity_hash." },
         "consumer_org_id": { "$ref": "#/$defs/Uuid" },
-        "consumer_receipt_signature": { "$ref": "#/$defs/SignatureHex", "description": "Consumer org (or delegated node) signature over the receipt; becomes the consumer half of the dual signature on TransferCompleted." }
+        "consumer_receipt_signature": { "$ref": "#/$defs/SignatureHex", "description": "Consumer org (or delegated node) signature over (b\"TransferCompleted\", operation_id, federation_study_id, grant_operation_id, transfer_integrity_hash) -- ADR-0050; becomes the consumer half of the dual signature on TransferCompleted." }
       }
     }
   }

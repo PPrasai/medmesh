@@ -93,13 +93,14 @@ fn sample_receipt(
     secret: &[u8; 32],
 ) -> medmesh_protocol::TransferReceipt {
     let mut receipt = medmesh_protocol::TransferReceipt {
+        operation_id: OperationId::new_v4(),
         federation_study_id,
         grant_operation_id,
         verified_integrity_hash: "a".repeat(64),
         consumer_org_id,
         consumer_receipt_signature: String::new(),
     };
-    let signature = sign_ed25519(secret, &receipt.signable_bytes()).unwrap();
+    let signature = sign_ed25519(secret, &receipt.signable_bytes().unwrap()).unwrap();
     receipt.consumer_receipt_signature = signature.iter().map(|b| format!("{b:02x}")).collect();
     receipt
 }
@@ -123,7 +124,6 @@ async fn transfer_receipt_with_a_valid_signature_commits_transfer_completed() {
         &ledger,
         &outbox,
         CustodianAccessState::Granted,
-        OperationId::new_v4(),
         custodian_org,
         &public_key,
         &receipt,
@@ -142,6 +142,9 @@ async fn transfer_receipt_with_a_valid_signature_commits_transfer_completed() {
             assert_eq!(base.writer_org_id, custodian_org);
             assert_eq!(*consumer_org_id, consumer_org);
             assert_eq!(*grant_operation_id, grant_id);
+            // ADR-0050: the committed operation_id must be exactly the one the Consumer's
+            // signature covers, not an independently-generated one.
+            assert_eq!(base.operation_id, receipt.operation_id);
         }
         other => panic!("expected TransferCompleted, got {other:?}"),
     }
@@ -167,7 +170,6 @@ async fn transfer_receipt_with_a_wrong_key_signature_is_rejected_and_never_reach
         &ledger,
         &outbox,
         CustodianAccessState::Granted,
-        OperationId::new_v4(),
         OrganizationId::new_v4(),
         &wrong_public_key,
         &receipt,
@@ -201,7 +203,6 @@ async fn transfer_receipt_from_the_wrong_prior_state_is_rejected() {
         &ledger,
         &outbox,
         CustodianAccessState::NotShared,
-        OperationId::new_v4(),
         OrganizationId::new_v4(),
         &public_key,
         &receipt,

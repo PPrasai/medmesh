@@ -218,7 +218,7 @@ async fn handle_envelope(
             handle_transfer_session_accept(ctx, from, &envelope.payload).await?;
         }
         "TransferReceipt" => {
-            handle_transfer_receipt(ctx, from, envelope.operation_id, &envelope.payload).await?;
+            handle_transfer_receipt(ctx, from, &envelope.payload).await?;
         }
         other => {
             tracing::debug!(
@@ -323,23 +323,33 @@ async fn send_transfer_receipt(
     custodian: NodeId,
     proposal: &TransferSessionProposal,
 ) -> anyhow::Result<()> {
+    // Minted here, reused verbatim as both the receipt's own `operation_id` (so
+    // `signable_bytes()` covers the exact tuple the pallet's `complete_transfer` verifies,
+    // ADR-0050) and the envelope's `operation_id` -- never regenerated downstream, so the
+    // Custodian commits `TransferCompleted` under the exact id the Consumer's signature covers.
+    let operation_id = OperationId::new_v4();
     let mut receipt = TransferReceipt {
+        operation_id,
         federation_study_id: proposal.federation_study_id,
         grant_operation_id: proposal.grant_operation_id,
         verified_integrity_hash: proposal.expected_integrity_hash.clone(),
         consumer_org_id: ctx.own_org_id,
         consumer_receipt_signature: String::new(),
     };
-    let signature =
-        medmesh_protocol::sign_ed25519(ctx.org_secret_key.as_ref(), &receipt.signable_bytes())
-            .map_err(|e| anyhow::anyhow!("failed to sign TransferReceipt: {e}"))?;
+    let signature = medmesh_protocol::sign_ed25519(
+        ctx.org_secret_key.as_ref(),
+        &receipt.signable_bytes().map_err(|e| {
+            anyhow::anyhow!("failed to compute TransferReceipt signable bytes: {e}")
+        })?,
+    )
+    .map_err(|e| anyhow::anyhow!("failed to sign TransferReceipt: {e}"))?;
     receipt.consumer_receipt_signature = signature.iter().map(|b| format!("{b:02x}")).collect();
 
     let envelope = medmesh_application::build_signed_envelope(
         ctx.node_secret_key.as_ref(),
         ctx.own_node_id,
         "TransferReceipt",
-        OperationId::new_v4(),
+        operation_id,
         receipt.encode(),
     )
     .map_err(|e| anyhow::anyhow!("failed to sign envelope: {e}"))?;
@@ -413,7 +423,6 @@ async fn handle_transfer_session_accept(
 async fn handle_transfer_receipt(
     ctx: &DispatchContext,
     from: NodeId,
-    operation_id: OperationId,
     payload: &[u8],
 ) -> anyhow::Result<()> {
     let receipt = TransferReceipt::decode(&mut &payload[..])
@@ -431,14 +440,14 @@ async fn handle_transfer_receipt(
             )
         })?;
 
-    // No GrantStorePort exists yet (the same documented gap `medmesh-api::admin::post_grants`
-    // already has) -- every grant is assumed to have reached GRANTED before its receipt can
-    // arrive, matching that existing assumption rather than inventing a new one here.
+    // `GrantStorePort` is keyed by grant_id (a fresh id per grant), not queryable by
+    // (study, consumer) lifecycle position -- every grant is still assumed to have reached
+    // GRANTED before its receipt can arrive, same simplification `medmesh-api::admin::
+    // post_grants` documents for the symmetric NOT_SHARED assumption.
     let (_next_state, _outcome) = medmesh_application::handle_transfer_receipt(
         ctx.ledger.as_ref(),
         ctx.outbox.as_ref(),
         CustodianAccessState::Granted,
-        operation_id,
         ctx.own_org_id,
         &consumer_public_key,
         &receipt,
