@@ -71,3 +71,46 @@ async fn created_study_round_trips_and_an_unknown_study_is_none() {
     pool.close().await;
     let _ = std::fs::remove_file(&path);
 }
+
+#[tokio::test]
+async fn set_local_pacs_reference_updates_exactly_one_row_and_errors_on_unknown_study() {
+    let path = temp_db_path("study_set_local_ref");
+    let pool = init_db(path.to_str().unwrap()).await.expect("init_db");
+    let store = SqliteStudyStore::new(pool.clone());
+
+    let custodian = OrganizationId::new_v4();
+    seed_org(&pool, custodian).await;
+    let study_id = FederationStudyId::new_v4();
+
+    store
+        .create(StudyRow {
+            federation_study_id: study_id,
+            local_pacs_reference: "remote-placeholder".to_string(),
+            custodian_org_id: custodian,
+            modality: None,
+            source_pacs: "unknown-remote-pacs".to_string(),
+            federation_patient_id: None,
+        })
+        .await
+        .expect("create succeeds");
+
+    store
+        .set_local_pacs_reference(study_id, "imported-real-reference".to_string())
+        .await
+        .expect("update succeeds");
+
+    let fetched = store.get(study_id).await.unwrap().expect("study exists");
+    assert_eq!(fetched.local_pacs_reference, "imported-real-reference");
+
+    let unknown = FederationStudyId::new_v4();
+    let result = store
+        .set_local_pacs_reference(unknown, "whatever".to_string())
+        .await;
+    assert!(matches!(
+        result,
+        Err(medmesh_ports::StudyStoreError::NotFound(id)) if id == unknown
+    ));
+
+    pool.close().await;
+    let _ = std::fs::remove_file(&path);
+}

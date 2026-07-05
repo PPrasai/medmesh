@@ -201,6 +201,9 @@ pub async fn bootstrap(config: &RawConfig) -> anyhow::Result<BootedNode> {
         Arc::new(medmesh_storage::SqliteReplayGuard::new(db.clone()));
     let grants: Arc<dyn medmesh_ports::GrantStorePort> =
         Arc::new(medmesh_storage::SqliteGrantStore::new(db.clone()));
+    let studies: Arc<dyn medmesh_ports::StudyStorePort> =
+        Arc::new(medmesh_storage::SqliteStudyStore::new(db.clone()));
+    let pacs = build_pacs_port(config)?;
 
     let dispatch_ctx = DispatchContext::new(
         db.clone(),
@@ -212,6 +215,8 @@ pub async fn bootstrap(config: &RawConfig) -> anyhow::Result<BootedNode> {
         sessions,
         ledger.clone(),
         outbox.clone(),
+        studies.clone(),
+        pacs.clone(),
         config.node_identity.organization_id,
         config.node_identity.node_id,
         node_secret_key.clone(),
@@ -222,9 +227,6 @@ pub async fn bootstrap(config: &RawConfig) -> anyhow::Result<BootedNode> {
     );
     dispatch::spawn_dispatch_coordinator(dispatch_ctx.clone());
 
-    let studies: Arc<dyn medmesh_ports::StudyStorePort> =
-        Arc::new(medmesh_storage::SqliteStudyStore::new(db.clone()));
-    let pacs = build_pacs_port(config)?;
     let grant_push: Arc<dyn medmesh_ports::GrantPushPort> = Arc::new(GrantPusher {
         pacs: pacs.clone(),
         studies: studies.clone(),

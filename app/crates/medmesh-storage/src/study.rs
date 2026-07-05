@@ -83,4 +83,24 @@ impl StudyStorePort for SqliteStudyStore {
 
         row.map(row_to_study).transpose()
     }
+
+    async fn set_local_pacs_reference(
+        &self,
+        federation_study_id: FederationStudyId,
+        local_pacs_reference: String,
+    ) -> Result<(), StudyStoreError> {
+        let result = sqlx::query(
+            "UPDATE studies SET local_pacs_reference = ? WHERE federation_study_id = ?",
+        )
+        .bind(&local_pacs_reference)
+        .bind(federation_study_id.as_uuid().to_string())
+        .execute(&self.pool)
+        .await
+        .map_err(storage_err)?;
+
+        if result.rows_affected() == 0 {
+            return Err(StudyStoreError::NotFound(federation_study_id));
+        }
+        Ok(())
+    }
 }

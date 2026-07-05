@@ -12,8 +12,9 @@ use std::sync::{Arc, Mutex};
 
 use medmesh_core::{CustodianAccessState, NodeId, OperationId, OrganizationId};
 use medmesh_ports::{
-    AccessRequestStorePort, IdempotencyStorePort, LedgerPort, OutboxPort, PeerCachePort,
-    ReplayGuardPort, TransferPort, TransferSessionStorePort, TransportEvent, TransportPort,
+    AccessRequestStorePort, IdempotencyStorePort, LedgerPort, OutboxPort, PacsPort, PeerCachePort,
+    ReplayGuardPort, StudyStorePort, TransferPort, TransferSessionStorePort, TransportEvent,
+    TransportPort,
 };
 use medmesh_protocol::{
     decode_hex, Envelope, TransferReceipt, TransferSessionAccept, TransferSessionProposal,
@@ -50,6 +51,14 @@ pub struct DispatchContext {
     pub sessions: Arc<dyn TransferSessionStorePort>,
     pub ledger: Arc<dyn LedgerPort>,
     pub outbox: Arc<dyn OutboxPort>,
+    /// The Consumer's own record of studies it holds (M8 T1 task h) -- resolves the placeholder
+    /// row `seed_placeholder_study` created back to a real row once `PacsPort::import` returns
+    /// the actual local reference.
+    pub studies: Arc<dyn StudyStorePort>,
+    /// Used by the Consumer side to import a received transfer into local PACS after a
+    /// verified receive (task h) -- the same `Arc` `GrantPusher` uses for the Custodian's
+    /// export, not a second instance.
+    pub pacs: Arc<dyn PacsPort>,
     pub own_org_id: OrganizationId,
     pub own_node_id: NodeId,
     pub node_secret_key: Arc<[u8; 32]>,
@@ -77,6 +86,8 @@ impl DispatchContext {
         sessions: Arc<dyn TransferSessionStorePort>,
         ledger: Arc<dyn LedgerPort>,
         outbox: Arc<dyn OutboxPort>,
+        studies: Arc<dyn StudyStorePort>,
+        pacs: Arc<dyn PacsPort>,
         own_org_id: OrganizationId,
         own_node_id: NodeId,
         node_secret_key: Arc<[u8; 32]>,
@@ -95,6 +106,8 @@ impl DispatchContext {
             sessions,
             ledger,
             outbox,
+            studies,
+            pacs,
             own_org_id,
             own_node_id,
             node_secret_key,
@@ -276,7 +289,7 @@ async fn handle_transfer_session_proposal(
         ctx.own_node_id,
         ctx.chunk_min,
         ctx.chunk_max,
-        spool_path,
+        spool_path.clone(),
     )
     .await
     .map_err(|e| anyhow::anyhow!("accept_proposal failed: {e}"))?;
@@ -288,9 +301,36 @@ async fn handle_transfer_session_proposal(
             StreamingTransfer::new(ctx_owned.transport.clone(), ctx_owned.sessions.clone());
         match engine.receive(transfer_id).await {
             Ok(()) => {
-                if let Err(e) = send_transfer_receipt(&ctx_owned, custodian, &proposal_owned).await
+                // Import into local PACS before attesting to it (task h) -- a failed import
+                // must not send a receipt the Custodian will trust as "the Consumer has this
+                // study now" (UC-2/UC-3's own acceptance: "Recipient Orthanc contains the
+                // study").
+                match ctx_owned
+                    .pacs
+                    .import(std::path::Path::new(&spool_path))
+                    .await
                 {
-                    tracing::error!(error = %e, %transfer_id, "failed to send TransferReceipt");
+                    Ok(new_reference) => {
+                        if let Err(e) = ctx_owned
+                            .studies
+                            .set_local_pacs_reference(
+                                proposal_owned.federation_study_id,
+                                new_reference,
+                            )
+                            .await
+                        {
+                            tracing::error!(error = %e, %transfer_id, "failed to record the imported local PACS reference");
+                            return;
+                        }
+                        if let Err(e) =
+                            send_transfer_receipt(&ctx_owned, custodian, &proposal_owned).await
+                        {
+                            tracing::error!(error = %e, %transfer_id, "failed to send TransferReceipt");
+                        }
+                    }
+                    Err(e) => {
+                        tracing::error!(error = %e, %transfer_id, "failed to import the received study into local PACS (UC-6)");
+                    }
                 }
             }
             Err(e) => {

@@ -21,6 +21,8 @@ pub struct StudyRow {
 pub enum StudyStoreError {
     #[error("study store failure: {0}")]
     Storage(String),
+    #[error("study {0} not found")]
+    NotFound(FederationStudyId),
 }
 
 #[async_trait]
@@ -34,4 +36,15 @@ pub trait StudyStorePort: Send + Sync {
         &self,
         federation_study_id: FederationStudyId,
     ) -> Result<Option<StudyRow>, StudyStoreError>;
+
+    /// Updates a Consumer's placeholder `local_pacs_reference` (seeded by `seed_placeholder_
+    /// study` before the real bytes arrive, M8 T1 UC-2/UC-3 task e) to the real reference
+    /// `PacsPort::import` returns once the transfer completes (task h). An `UPDATE`, not
+    /// `create` -- the placeholder row already exists, so `create`'s already-exists guard would
+    /// reject it. Errors `NotFound` if no row exists for `federation_study_id`.
+    async fn set_local_pacs_reference(
+        &self,
+        federation_study_id: FederationStudyId,
+        local_pacs_reference: String,
+    ) -> Result<(), StudyStoreError>;
 }

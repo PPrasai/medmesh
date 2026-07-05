@@ -97,6 +97,40 @@ Task order (each its own commit, acceptance named up front):
     `TransferReceipt` (`transfer_session.schema.json`) and aligning
     `medmesh-protocol`/`medmesh-node::dispatch`/`medmesh-application` to sign and verify that
     exact tuple. Exactly the class of bug this task exists to catch (CLAUDE.md §3a).
+  - **Gap found, not yet fixed:** `dispatch.rs`'s Consumer-side `handle_transfer_session_proposal`
+    spawns `engine.receive`, verifies the hash, and sends the receipt -- it never calls
+    `PacsPort::import`. UC-2/UC-3's own acceptance ("Recipient Orthanc contains the study") is
+    unmet, and UC-4 (revoke → delete the managed copy) has nothing to delete. Tasks (h)/(i) below
+    close this before UC-4 can be built.
+
+- **(h) Consumer imports the received study after a verified receive.** `handle_transfer_session_
+  proposal`'s spawned task calls `ctx.pacs.import(spool_path)` after `engine.receive` succeeds
+  (before sending the receipt -- a failed import must not send an attestation the Custodian will
+  trust), then updates the Consumer's `studies` row (seeded as a placeholder by task (e)'s FK fix)
+  from its placeholder `local_pacs_reference` to the real one `import` returns via a new
+  `StudyStorePort::set_local_pacs_reference(federation_study_id, new_reference)` (an `UPDATE`,
+  not `create` -- the placeholder row already exists so `create`'s already-exists guard would
+  reject it). `DispatchContext` gains a `pacs: Arc<dyn PacsPort>` field (`bootstrap` already
+  constructs one for `GrantPusher`; the same `Arc` is reused, not a second instance). Acceptance:
+  `transfer_request_first.rs`/`transfer_grant_first.rs` (task g) extended to assert the
+  Consumer's `studies.local_pacs_reference` no longer starts with `remote-` after completion, and
+  a new `medmesh-storage` unit test proves `set_local_pacs_reference` updates exactly one row and
+  errors `NotFound` for an unknown id.
+- **(i) UC-4: revoke notification, local deletion, `DeletionAcknowledged`.** `post_revoke` gains
+  a best-effort P2P notify of the grant's consumer (same "ledger event is authoritative, push is
+  best-effort" pattern as task (f)'s grant auto-push) carrying `grant_operation_id` +
+  `federation_study_id` over a new `AccessRevoked` envelope message (already reserved in
+  `message_type.rs`'s enum, never wired). The Consumer's dispatch handler for it: looks up its
+  `studies` row, calls `PacsPort::delete(local_pacs_reference)`, tombstones the row
+  (`studies.tombstoned=1`, `db_schema.sql` already has the column), and commits a signed
+  `DeletionAcknowledged` directly via `medmesh_application::acknowledge_deletion` (already built,
+  unused until now) referencing the revocation. Needs the Consumer's own org signing key in
+  `DispatchContext` (already there as `org_secret_key`) and a `LedgerPort`/`OutboxPort` (already
+  there). Acceptance: a new `medmesh-node/tests/revoke_and_delete.rs` two-node integration test
+  (UC-4): after a completed transfer (task g's flow), `POST /grants/{id}/revoke` on the Custodian,
+  then assert the Consumer's `studies` row for that study is tombstoned, its mock-PACS entry is
+  gone (`MockPacs::metadata` returns `NotFound`), and the ledger holds `AccessRevoked` then
+  `DeletionAcknowledged` in order (same finalized-event-collector technique as task (g)).
 
 ### T2 — Operational readiness: health, metrics, audit, diagnostics
 - **Precondition:** T1.

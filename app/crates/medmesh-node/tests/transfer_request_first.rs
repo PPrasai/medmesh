@@ -243,6 +243,37 @@ async fn wait_for_transfer_completed(
     }
 }
 
+/// Polls the Consumer's own `studies` row until its `local_pacs_reference` no longer starts
+/// with `remote-` (task h): `seed_placeholder_study` seeds that placeholder before the real
+/// bytes arrive, and `PacsPort::import` + `set_local_pacs_reference` replace it once the
+/// Consumer actually imports the received study -- UC-2/UC-3's own acceptance ("Recipient
+/// Orthanc contains the study"), not just the transfer session's byte-count bookkeeping.
+async fn wait_for_local_pacs_reference_imported(
+    pool: &sqlx::SqlitePool,
+    federation_study_id: &str,
+) -> String {
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(60);
+    loop {
+        let row: Option<(String,)> = sqlx::query_as(
+            "SELECT local_pacs_reference FROM studies WHERE federation_study_id = ?",
+        )
+        .bind(federation_study_id)
+        .fetch_optional(pool)
+        .await
+        .expect("query studies");
+
+        if let Some((local_pacs_reference,)) = &row {
+            if !local_pacs_reference.starts_with("remote-") {
+                return local_pacs_reference.clone();
+            }
+        }
+        if tokio::time::Instant::now() >= deadline {
+            panic!("timed out waiting for the Consumer to import the study, last row: {row:?}");
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+}
+
 /// Extracts a named `MedMeshId` (16-byte) field from a decoded pallet event's fields -- see
 /// `medmesh-ledger/src/sync.rs`'s `LedgerBlockEvent`. Fully-qualifies `scale_value` types
 /// inline to avoid a name clash with `subxt::dynamic::Value`/`serde_json::Value`, both already
@@ -522,6 +553,12 @@ async fn request_first_flow_completes_and_ledger_holds_events_in_order() {
     assert_eq!(
         cons_bytes, cons_total,
         "consumer INBOUND session must fully complete"
+    );
+    let imported_reference =
+        wait_for_local_pacs_reference_imported(&node_cons.db, &federation_study_id).await;
+    assert!(
+        !imported_reference.is_empty(),
+        "consumer must have a real imported local PACS reference"
     );
 
     // 6. The ledger holds TransferRequested, AccessGranted, TransferCompleted in that order.
