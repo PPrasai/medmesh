@@ -3,7 +3,7 @@
 use std::str::FromStr;
 
 use async_trait::async_trait;
-use medmesh_core::ConnectionState;
+use medmesh_core::{ConnectionState, NodeId};
 use medmesh_ports::{PeerCacheError, PeerCachePort, PeerCacheRow};
 use sqlx::SqlitePool;
 
@@ -41,9 +41,10 @@ impl PeerCachePort for SqlitePeerCache {
         .map_err(storage_err)?;
 
         sqlx::query(
-            "INSERT INTO peers (peer_id, organization_id, public_key, multiaddr, last_seen, connection_state)
-             VALUES (?, ?, ?, ?, ?, ?)
+            "INSERT INTO peers (peer_id, node_id, organization_id, public_key, multiaddr, last_seen, connection_state)
+             VALUES (?, ?, ?, ?, ?, ?, ?)
              ON CONFLICT(peer_id) DO UPDATE SET
+                node_id = excluded.node_id,
                 organization_id = excluded.organization_id,
                 public_key = excluded.public_key,
                 multiaddr = excluded.multiaddr,
@@ -51,6 +52,7 @@ impl PeerCachePort for SqlitePeerCache {
                 connection_state = excluded.connection_state",
         )
         .bind(&row.peer_id)
+        .bind(row.node_id.map(|id| id.as_uuid().to_string()))
         .bind(&org_id)
         .bind(&row.public_key)
         .bind(&row.multiaddr)
@@ -78,6 +80,16 @@ impl PeerCachePort for SqlitePeerCache {
             ConnectionState::from_str(&s).map_err(|e| PeerCacheError::Storage(e.to_string()))
         })
         .transpose()
+    }
+
+    async fn public_key_for_node(&self, node_id: NodeId) -> Result<Option<String>, PeerCacheError> {
+        let row: Option<(String,)> =
+            sqlx::query_as("SELECT public_key FROM peers WHERE node_id = ?")
+                .bind(node_id.as_uuid().to_string())
+                .fetch_optional(&self.pool)
+                .await
+                .map_err(storage_err)?;
+        Ok(row.map(|(key,)| key))
     }
 }
 

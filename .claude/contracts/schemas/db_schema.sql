@@ -35,6 +35,12 @@ CREATE TABLE organizations (
 -- ── peers ─────────────────────────────────────────────────────────────────────
 CREATE TABLE peers (
   peer_id          TEXT PRIMARY KEY,              -- libp2p PeerId (node identity)
+  node_id          TEXT,                          -- domain NodeId (ADR-0037); NULL until a
+                                                    -- handshake completes and the peer reaches
+                                                    -- READY (mark_ready is the only writer).
+                                                    -- Lets a workflow resolve "who signed this
+                                                    -- inbound envelope" without a live in-memory
+                                                    -- lookup (M8 T1 UC-2/UC-3).
   organization_id  TEXT NOT NULL REFERENCES organizations(organization_id),
   public_key       TEXT NOT NULL,                 -- node identity key (hex)
   multiaddr        TEXT NOT NULL,

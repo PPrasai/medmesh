@@ -158,6 +158,7 @@ async fn persist(
 ) {
     let row = PeerCacheRow {
         peer_id: peer.to_string(),
+        node_id: Some(known.node_id),
         organization_id: known.organization_id,
         public_key: known.public_key_hex.clone(),
         multiaddr: addr.to_string(),

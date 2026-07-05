@@ -4,13 +4,16 @@
 //! eyeballing them (CLAUDE.md §1a).
 
 use async_trait::async_trait;
-use medmesh_core::{ConnectionState, OrganizationId};
+use medmesh_core::{ConnectionState, NodeId, OrganizationId};
 
 #[derive(Debug, Clone)]
 pub struct PeerCacheRow {
     /// libp2p `PeerId`, base58 text (the `peers.peer_id` primary key). Kept as a plain
     /// `String` here — `ports` never depends on libp2p (`04_architecture.md` §3).
     pub peer_id: String,
+    /// `Some` once a handshake has completed and the peer reaches READY; `None` for an
+    /// in-progress connection whose identity isn't confirmed yet.
+    pub node_id: Option<NodeId>,
     pub organization_id: OrganizationId,
     /// Ed25519 public key, hex.
     pub public_key: String,
@@ -34,4 +37,9 @@ pub trait PeerCachePort: Send + Sync {
         &self,
         peer_id: &str,
     ) -> Result<Option<ConnectionState>, PeerCacheError>;
+
+    /// The hex Ed25519 public key registered for `node_id` the last time it reached READY, if
+    /// ever. Lets a workflow verify an inbound envelope's signature by `sender_node_id` without
+    /// a live in-memory `NodeId -> PeerId` lookup (M8 T1 UC-2/UC-3).
+    async fn public_key_for_node(&self, node_id: NodeId) -> Result<Option<String>, PeerCacheError>;
 }
