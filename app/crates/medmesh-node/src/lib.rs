@@ -203,6 +203,8 @@ pub async fn bootstrap(config: &RawConfig) -> anyhow::Result<BootedNode> {
         Arc::new(medmesh_storage::SqliteGrantStore::new(db.clone()));
     let studies: Arc<dyn medmesh_ports::StudyStorePort> =
         Arc::new(medmesh_storage::SqliteStudyStore::new(db.clone()));
+    let inbound_shares: Arc<dyn medmesh_ports::InboundShareStorePort> =
+        Arc::new(medmesh_storage::SqliteInboundShareStore::new(db.clone()));
     let pacs = build_pacs_port(config)?;
 
     let dispatch_ctx = DispatchContext::new(
@@ -217,6 +219,8 @@ pub async fn bootstrap(config: &RawConfig) -> anyhow::Result<BootedNode> {
         outbox.clone(),
         studies.clone(),
         pacs.clone(),
+        grants.clone(),
+        inbound_shares.clone(),
         config.node_identity.organization_id,
         config.node_identity.node_id,
         node_secret_key.clone(),
@@ -240,13 +244,14 @@ pub async fn bootstrap(config: &RawConfig) -> anyhow::Result<BootedNode> {
         own_org_id: config.node_identity.organization_id,
         own_node_id: config.node_identity.node_id,
         admin_token: Arc::from(admin_token.as_str()),
-        inbound_shares: Arc::new(medmesh_storage::SqliteInboundShareStore::new(db.clone())),
+        inbound_shares,
         access_requests,
         transport: transport.clone(),
         node_secret_key,
         studies,
         grant_push,
         grants,
+        push_accept_ttl_ms: config.sharing.push_accept_ttl_ms,
     };
 
     let router = medmesh_api::router(health_state, admin_state);
