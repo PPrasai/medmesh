@@ -35,6 +35,7 @@ pub struct MockLedger {
     submitted: Mutex<HashMap<OperationId, OnLedgerEventPayload>>,
     merges: Mutex<HashMap<OperationId, PatientMergedPayload>>,
     available: AtomicBool,
+    org_public_keys: Mutex<HashMap<OrganizationId, Vec<u8>>>,
 }
 
 impl MockLedger {
@@ -43,6 +44,7 @@ impl MockLedger {
             submitted: Mutex::new(HashMap::new()),
             merges: Mutex::new(HashMap::new()),
             available: AtomicBool::new(true),
+            org_public_keys: Mutex::new(HashMap::new()),
         }
     }
 
@@ -56,6 +58,12 @@ impl MockLedger {
 
     pub fn submitted_merges(&self) -> Vec<PatientMergedPayload> {
         self.merges.lock().unwrap().values().cloned().collect()
+    }
+
+    /// Test/mock-only setter -- a real `LedgerPort` reads this from consortium membership,
+    /// which `medmesh-ledger`'s `SubstrateLedger` alone can materialize.
+    pub fn set_organization_public_key(&self, org: OrganizationId, public_key: Vec<u8>) {
+        self.org_public_keys.lock().unwrap().insert(org, public_key);
     }
 }
 
@@ -93,6 +101,13 @@ impl LedgerPort for MockLedger {
 
     async fn is_available(&self) -> bool {
         self.available.load(Ordering::SeqCst)
+    }
+
+    async fn organization_public_key(
+        &self,
+        org: OrganizationId,
+    ) -> Result<Option<Vec<u8>>, LedgerError> {
+        Ok(self.org_public_keys.lock().unwrap().get(&org).cloned())
     }
 }
 

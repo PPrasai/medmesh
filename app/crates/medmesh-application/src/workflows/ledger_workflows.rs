@@ -141,6 +141,44 @@ pub async fn grant_access(
     Ok((next_state, outcome))
 }
 
+pub struct TransferCompletedInput {
+    pub operation_id: OperationId,
+    pub federation_study_id: FederationStudyId,
+    pub custodian_org_id: OrganizationId,
+    pub consumer_org_id: OrganizationId,
+    pub grant_operation_id: OperationId,
+    pub transfer_integrity_hash: String,
+    /// Ed25519-over-hex (ADR-0011), by the Consumer's org key. Verifying it against the
+    /// Consumer's ledger-registered public key is the caller's job (`transfer_workflows`,
+    /// M8 T1 UC-2/UC-3) -- this workflow only commits the already-verified receipt.
+    pub consumer_receipt_signature: String,
+}
+
+/// The Custodian commits `TransferCompleted` after verifying the Consumer's signed receipt
+/// (dual-signature non-repudiation, M8 T1 UC-2/UC-3), moving the custodian view
+/// `GRANTED -> ACTIVE`.
+pub async fn commit_transfer_completed(
+    ledger: &dyn LedgerPort,
+    outbox: &dyn OutboxPort,
+    current_state: CustodianAccessState,
+    input: TransferCompletedInput,
+) -> Result<(CustodianAccessState, SubmitOutcome), WorkflowError> {
+    let next_state = custodian_transition(current_state, CustodianEvent::TransferCompleted)?;
+    let event = OnLedgerEventPayload::TransferCompleted {
+        base: base(
+            input.operation_id,
+            input.federation_study_id,
+            input.custodian_org_id,
+        ),
+        consumer_org_id: input.consumer_org_id,
+        grant_operation_id: input.grant_operation_id,
+        transfer_integrity_hash: input.transfer_integrity_hash,
+        consumer_receipt_signature: input.consumer_receipt_signature,
+    };
+    let outcome = submit_or_queue(ledger, outbox, "TransferCompleted", event).await?;
+    Ok((next_state, outcome))
+}
+
 pub struct RevokeAccessInput {
     pub operation_id: OperationId,
     pub federation_study_id: FederationStudyId,

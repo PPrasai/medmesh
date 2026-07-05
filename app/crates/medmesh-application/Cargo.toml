@@ -21,3 +21,5 @@ parity-scale-codec.workspace = true
 medmesh-storage.workspace = true
 tokio.workspace = true
 ed25519-dalek.workspace = true
+chrono.workspace = true
+sqlx.workspace = true

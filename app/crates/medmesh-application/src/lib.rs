@@ -6,6 +6,7 @@ mod ledger_derivation;
 mod pending_ledger;
 mod service;
 mod transfer_notify;
+mod transfer_workflows;
 mod workflows;
 
 pub use inbound::{handle_inbound, InboundContext, InboundError, InboundOutcome};
@@ -15,8 +16,12 @@ pub use ledger_derivation::{
 pub use pending_ledger::{drain_pending, submit_or_queue, PendingLedgerError, SubmitOutcome};
 pub use service::AppService;
 pub use transfer_notify::{notify_request_transfer, NotifyError};
+pub use transfer_workflows::{
+    handle_request_transfer_notification, handle_transfer_receipt, TransferWorkflowError,
+};
 pub use workflows::{
-    acknowledge_deletion, grant_access, register_study, request_transfer, revoke_access,
-    run_noop_workflow, DeletionAckInput, GrantAccessInput, RegisterStudyInput,
-    RequestTransferInput, RevokeAccessInput, SagaError, SagaProgress, TwoStepSaga, WorkflowError,
+    acknowledge_deletion, commit_transfer_completed, grant_access, register_study,
+    request_transfer, revoke_access, run_noop_workflow, DeletionAckInput, GrantAccessInput,
+    RegisterStudyInput, RequestTransferInput, RevokeAccessInput, SagaError, SagaProgress,
+    TransferCompletedInput, TwoStepSaga, WorkflowError,
 };

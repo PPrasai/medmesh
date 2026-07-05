@@ -18,23 +18,53 @@ pub enum NotifyError {
     Transport(#[from] TransportError),
 }
 
-fn now_rfc3339_ish() -> String {
-    // Kept dependency-free here (no chrono in medmesh-application) -- RFC3339-shaped and
-    // monotonic enough for the envelope timestamp, which this implementation never parses.
-    format!(
-        "{}",
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .expect("system clock before epoch")
-            .as_nanos()
-    )
+/// A single clock read shared by `timestamp` and `sequence_number` -- nanoseconds since the
+/// epoch, dependency-free (no chrono in medmesh-application). `ReplayGuardPort::advance`
+/// requires the latter to be strictly increasing per `sender_node_id` (`05_protocol_and_ledger.md`
+/// §3); wall-clock nanos survive a node restart, unlike an in-memory counter that would reset
+/// to 0 and be rejected as stale against the receiver's already-recorded sequence. The
+/// (theoretical) risk of two envelopes landing on the same nanosecond is accepted here as a
+/// reference-implementation simplification -- a real deployment would persist a per-peer
+/// outbound counter instead.
+fn now_nanos() -> u128 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .expect("system clock before epoch")
+        .as_nanos()
 }
 
-/// Builds, signs (node key, ADR-0016), and sends a `RequestTransfer` envelope to the
-/// custodian's node: a best-effort heads-up so `GET /access-requests` shows it immediately
-/// instead of waiting on ledger sync. Payload mirrors the `TransferRequested` event it
-/// accompanies (same `operation_id`, matched by `medmesh-node`'s inbound dispatcher) --
-/// `federation_study_id` + `consumer_org_id`, SCALE-encoded.
+/// Builds and signs (node key, ADR-0016) a control-plane envelope. Shared by every P2P
+/// notification this module sends (`notify_request_transfer` today; task (e)'s
+/// `TransferSessionAccept` reply reuses this too).
+pub(crate) fn build_signed_envelope(
+    node_secret_key: &[u8],
+    sender_node_id: NodeId,
+    message_type: &str,
+    operation_id: OperationId,
+    payload: Vec<u8>,
+) -> Result<Envelope, SignatureError> {
+    let nanos = now_nanos();
+    let mut envelope = Envelope {
+        protocol_version: "1.0.0".to_string(),
+        message_type: message_type.to_string(),
+        message_id: MessageId::new_v4(),
+        operation_id,
+        sequence_number: nanos as u64,
+        sender_node_id,
+        timestamp: nanos.to_string(),
+        payload,
+        signature: Vec::new(),
+    };
+    let signature = sign_ed25519(node_secret_key, &envelope.signable_bytes())?;
+    envelope.signature = signature.to_vec();
+    Ok(envelope)
+}
+
+/// Builds, signs, and sends a `RequestTransfer` envelope to the custodian's node: a best-effort
+/// heads-up so `GET /access-requests` shows it immediately instead of waiting on ledger sync.
+/// Payload mirrors the `TransferRequested` event it accompanies (same `operation_id`, matched
+/// by `medmesh-node`'s inbound dispatcher) -- `federation_study_id` + `consumer_org_id`,
+/// SCALE-encoded.
 pub async fn notify_request_transfer(
     transport: &dyn TransportPort,
     node_secret_key: &[u8],
@@ -45,19 +75,13 @@ pub async fn notify_request_transfer(
     consumer_org_id: OrganizationId,
 ) -> Result<(), NotifyError> {
     let payload = (federation_study_id, consumer_org_id).encode();
-    let mut envelope = Envelope {
-        protocol_version: "1.0.0".to_string(),
-        message_type: "RequestTransfer".to_string(),
-        message_id: MessageId::new_v4(),
-        operation_id,
-        sequence_number: 0,
+    let envelope = build_signed_envelope(
+        node_secret_key,
         sender_node_id,
-        timestamp: now_rfc3339_ish(),
+        "RequestTransfer",
+        operation_id,
         payload,
-        signature: Vec::new(),
-    };
-    let signature = sign_ed25519(node_secret_key, &envelope.signable_bytes())?;
-    envelope.signature = signature.to_vec();
+    )?;
     transport.send(custodian_node_id, envelope.encode()).await?;
     Ok(())
 }

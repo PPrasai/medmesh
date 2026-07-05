@@ -20,7 +20,7 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use ed25519_dalek::{Signer, SigningKey};
-use medmesh_core::{OnLedgerEventPayload, OperationId, PatientMergedPayload};
+use medmesh_core::{OnLedgerEventPayload, OperationId, OrganizationId, PatientMergedPayload};
 use medmesh_ports::{LedgerError, LedgerPort};
 use parity_scale_codec::Encode;
 use subxt::dynamic::Value;
@@ -337,6 +337,40 @@ impl LedgerPort for SubstrateLedger {
             *self.client.write().await = None;
             false
         }
+    }
+
+    /// `MemberInfo` on-chain is SCALE-encoded as `public_key: [u8; 32]` followed by the
+    /// `status` enum (`pallet lib.rs`'s field order) -- reading the raw encoded bytes directly
+    /// avoids needing to also decode the status enum (`membership.rs`'s dynamic `to_value()`
+    /// path) just to reach a field before it.
+    async fn organization_public_key(
+        &self,
+        org: OrganizationId,
+    ) -> Result<Option<Vec<u8>>, LedgerError> {
+        let org_id = *org.as_uuid().as_bytes();
+        let addr =
+            subxt::dynamic::storage("MedMeshLedger", "Members", vec![Value::from_bytes(org_id)]);
+        let client = self.client_handle().await?;
+        let storage = client
+            .storage()
+            .at_latest()
+            .await
+            .map_err(|e| LedgerError::Rejected(e.to_string()))?;
+        let Some(member_info) = storage
+            .fetch(&addr)
+            .await
+            .map_err(|e| LedgerError::Rejected(e.to_string()))?
+        else {
+            return Ok(None);
+        };
+
+        let bytes = member_info.encoded();
+        if bytes.len() < 32 {
+            return Err(LedgerError::Rejected(
+                "malformed MemberInfo: public_key truncated".to_string(),
+            ));
+        }
+        Ok(Some(bytes[..32].to_vec()))
     }
 }
 

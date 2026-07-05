@@ -2889,6 +2889,7 @@ name = "medmesh-application"
 version = "0.1.0"
 dependencies = [
  "async-trait",
+ "chrono",
  "ed25519-dalek",
  "medmesh-core",
  "medmesh-ports",
@@ -2896,6 +2897,7 @@ dependencies = [
  "medmesh-storage",
  "parity-scale-codec",
  "serde_json",
+ "sqlx",
  "thiserror 2.0.18",
  "tokio",
  "uuid",
