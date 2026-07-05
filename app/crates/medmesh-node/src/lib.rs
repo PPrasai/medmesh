@@ -17,9 +17,9 @@ use libp2p::multiaddr::Protocol;
 use libp2p::swarm::SwarmEvent;
 use libp2p::{Multiaddr, PeerId};
 use medmesh_config::{LogFormat, LogLevel, Networking, Observability, PacsBackendType, RawConfig};
-use medmesh_core::NodeId;
+use medmesh_core::{InboundShareStatus, NodeId, OperationId};
 use medmesh_ledger::SubstrateLedger;
-use medmesh_ports::{LedgerPort, MembershipPort, PacsPort, TransportEvent};
+use medmesh_ports::{InboundShareStorePort, LedgerPort, MembershipPort, PacsPort, TransportEvent};
 use medmesh_transport::{
     run_node, Libp2pTransport, LifecycleContext, LocalIdentity, OutboundCommand,
 };
@@ -33,6 +33,10 @@ pub use grant_push::GrantPusher;
 /// How often the UC-9 background task polls the ledger's reachability and, once reachable,
 /// drains anything `pending_operations` queued while it was down.
 const LEDGER_POLL_INTERVAL: Duration = Duration::from_secs(5);
+
+/// How often the Consumer sweeps `inbound_shares` for a grant-first push whose accept-gate TTL
+/// (`sharing.push_accept_ttl_ms`) elapsed with no operator decision (ADR-0025, UC-14 task l).
+const TTL_SWEEP_INTERVAL: Duration = Duration::from_secs(30);
 
 /// A fully booted node: the open storage pool, the node's libp2p identity + actual bound
 /// listen addresses (so another node's config can bootstrap from this one), and the running
@@ -230,6 +234,12 @@ pub async fn bootstrap(config: &RawConfig) -> anyhow::Result<BootedNode> {
         config.transport_limits.spool_directory_path.clone(),
     );
     dispatch::spawn_dispatch_coordinator(dispatch_ctx.clone());
+    spawn_ttl_sweep(
+        inbound_shares.clone(),
+        transport.clone(),
+        node_secret_key.clone(),
+        config.node_identity.node_id,
+    );
 
     let grant_push: Arc<dyn medmesh_ports::GrantPushPort> = Arc::new(GrantPusher {
         pacs: pacs.clone(),
@@ -306,6 +316,60 @@ fn spawn_ledger_reconciler(
                 }
             }
             tokio::time::sleep(LEDGER_POLL_INTERVAL).await;
+        }
+    });
+}
+
+/// UC-14 task (l): an unanswered grant-first push auto-expires instead of leaving the
+/// Custodian's grant open indefinitely. Sends the same `RejectTransfer` notification
+/// `post_inbound_share_reject` does, so the Custodian revokes it exactly as it would for an
+/// explicit reject (ADR-0025).
+fn spawn_ttl_sweep(
+    inbound_shares: Arc<dyn InboundShareStorePort>,
+    transport: Arc<Libp2pTransport>,
+    node_secret_key: Arc<[u8; 32]>,
+    own_node_id: NodeId,
+) {
+    tokio::spawn(async move {
+        loop {
+            let now = chrono::Utc::now().to_rfc3339();
+            match inbound_shares.list_overdue(&now).await {
+                Ok(overdue) => {
+                    for row in overdue {
+                        if let Err(e) = inbound_shares
+                            .decide(row.grant_operation_id, InboundShareStatus::Expired, None)
+                            .await
+                        {
+                            tracing::error!(
+                                grant_operation_id = %row.grant_operation_id.as_uuid(),
+                                error = %e,
+                                "failed to expire an overdue inbound share"
+                            );
+                            continue;
+                        }
+                        if let Err(e) = medmesh_application::notify_reject_transfer(
+                            transport.as_ref(),
+                            node_secret_key.as_ref().as_slice(),
+                            own_node_id,
+                            row.custodian_node_id,
+                            OperationId::new_v4(),
+                            row.grant_operation_id,
+                        )
+                        .await
+                        {
+                            tracing::error!(
+                                grant_operation_id = %row.grant_operation_id.as_uuid(),
+                                error = %e,
+                                "failed to notify custodian of TTL expiry"
+                            );
+                        }
+                    }
+                }
+                Err(e) => {
+                    tracing::error!(error = %e, "failed to list overdue inbound shares");
+                }
+            }
+            tokio::time::sleep(TTL_SWEEP_INTERVAL).await;
         }
     });
 }

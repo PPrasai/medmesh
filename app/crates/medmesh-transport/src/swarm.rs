@@ -2,11 +2,24 @@
 //! Yamux, keyed by the node identity Ed25519 keypair (ADR-0011 — this same keypair signs
 //! protocol envelopes and doubles as the libp2p `PeerId`).
 
+use std::time::Duration;
+
 use libp2p::swarm::NetworkBehaviour;
 use libp2p::{identity::Keypair, request_response, Multiaddr, Swarm, SwarmBuilder};
 
 use crate::codec::{ControlCodec, CONTROL_PROTOCOL, TRANSFER_PROTOCOL};
 use crate::error::Error;
+
+/// libp2p-swarm's own default (`idle_connection_timeout`) is 10s -- far too short for a
+/// consortium node, whose control-plane traffic (a grant, an accept/reject, a TTL sweep) can
+/// legitimately go quiet for minutes between events. Left at the default, a connection to a
+/// known bootstrap peer drops the instant nothing is in flight, and `redial_or_forget`'s
+/// reconnect is asynchronous -- a send attempted right as the idle timeout fires can race a
+/// still-in-progress redial and fail with `PeerNotConnected` (found via the UC-14 TTL
+/// auto-revoke integration test, `medmesh-node/tests/push_ttl_expiry.rs`, whose whole point is
+/// a long idle gap before the next control message). An hour comfortably covers the accept-gate
+/// TTL sweep interval and ordinary operator pauses between grants.
+const IDLE_CONNECTION_TIMEOUT: Duration = Duration::from_secs(3600);
 
 /// One request/response sub-behaviour per protocol plane. `request_response::Behaviour::
 /// send_request` cannot target a specific protocol when several are registered on the SAME
@@ -48,6 +61,7 @@ pub fn build_swarm(
             ),
         })
         .map_err(|e| Error::Build(e.to_string()))?
+        .with_swarm_config(|c| c.with_idle_connection_timeout(IDLE_CONNECTION_TIMEOUT))
         .build();
 
     for addr in listen_addresses {

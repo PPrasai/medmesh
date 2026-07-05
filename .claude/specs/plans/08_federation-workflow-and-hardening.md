@@ -132,6 +132,63 @@ Task order (each its own commit, acceptance named up front):
   gone (`MockPacs::metadata` returns `NotFound`), and the ledger holds `AccessRevoked` then
   `DeletionAcknowledged` in order (same finalized-event-collector technique as task (g)).
 
+#### T1 sub-breakdown: UC-14 push accept-gate (ADR-0025) -- confirmed with the human, tasks (j)-(l)
+
+Discovered while starting UC-14: task (f)'s "custodian auto-pushes the instant AccessGranted
+commits" applies to grant-first (UC-3) exactly as much as request-first (UC-2) -- but ADR-0025
+(recorded before this session, `decisions.md`) already decided the **push** (grant-first) path
+must NOT stream off the grant alone; it needs an explicit `AcceptTransfer`/`RejectTransfer` from
+the recipient first. `in_response_to` on `GrantAccessInputDto` is exactly the discriminator
+already in hand: `Some` = pull (request-first, UC-2) = unchanged, auto-push stands (a request is
+its own acceptance, ADR-0025). `None` = push (grant-first, UC-3/UC-14) = now gated. Confirmed
+with the human to implement properly now rather than leave the conflict between task (f)'s
+shipped behavior and ADR-0025 unresolved.
+
+- **(j) Grant-first pushes create a `PENDING_ACCEPT` row instead of streaming.** Schema: add
+  `access_grants.consumer_node_id` (nullable, local-only, `db_schema.sql`) -- the Custodian needs
+  to re-address the Consumer when an asynchronous Accept/Reject arrives later, potentially after
+  a restart, so this can't stay a transient function argument the way it was for task (f)'s
+  synchronous auto-push. `post_grants`: when `in_response_to.is_none()`, persist
+  `consumer_node_id` on the `GrantRow` and send a new best-effort `notify_access_granted` P2P
+  notification (mirrors `notify_access_revoked`) carrying `federation_study_id`,
+  `grant_operation_id`, `from_org`, and `expires_at` (computed from
+  `sharing.push_accept_ttl_ms`, threaded into `AdminState`) -- instead of calling
+  `grant_push.push_transfer` (task f's auto-push, now conditional on `in_response_to.is_some()`).
+  The Consumer's new dispatch handler for this notification creates the local `inbound_shares`
+  `PENDING_ACCEPT` row (`InboundShareStorePort::create`, already built M6 T5, unused until now).
+  Acceptance: a `medmesh-node` integration test proves a grant-first `POST /grants` with no
+  `in_response_to` produces a `PENDING_ACCEPT` row on the Consumer and **no** proposal/streaming
+  activity, while `in_response_to: <id>` (pull) still streams immediately as task (g) already
+  proves. **Done:** `transfer_grant_first.rs`'s updated flow asserts the `PENDING_ACCEPT` row +
+  no `transfer_sessions` row before accept; `transfer_request_first.rs` (task g) already proves
+  the pull path streams immediately.
+- **(k) Accept triggers the transfer; reject/expiry revokes the grant.** `post_inbound_share_
+  accept`/`_reject` (already transition the local row, M6 T5) additionally best-effort notify the
+  Custodian: accept sends `AcceptTransfer` (new dispatch handler on the Custodian: looks up the
+  `GrantRow` by `grant_operation_id`, resolves the study via `StudyStorePort`, and calls the same
+  export+propose+send logic `GrantPusher::push_transfer` already implements -- reused, not
+  duplicated); reject sends `RejectTransfer` (Custodian's handler calls `revoke_access` (task i's
+  already-built workflow) since ADR-0025's "auto-revokes" means the on-ledger `AccessRevoked`
+  UC-4 already provides, not a new off-ledger mechanism -- "Accept/Reject stay peer-to-peer" means
+  no new *event*, not that revoking itself skips the ledger). Acceptance: two-node integration
+  tests for both outcomes -- accept completes a real transfer end-to-end (reusing task (g)'s
+  completion assertions), reject results in the Custodian committing `AccessRevoked` with no
+  transfer ever streaming. **Done:** accept path proven by `transfer_grant_first.rs`'s updated
+  flow and `revoke_and_delete.rs`'s updated flow (both now accept before asserting completion);
+  reject path proven by the new `push_reject.rs` (`AccessRevoked` on-ledger, no
+  `transfer_sessions` row on either side).
+- **(l) TTL auto-revoke for an unanswered push.** A background sweep (polling
+  `InboundShareStorePort::list_overdue`, already built M6 T5, unused until now) on the Consumer:
+  for each overdue `PENDING_ACCEPT` row, `decide`s it `EXPIRED` locally and sends the same
+  `RejectTransfer` notification task (k) wires, so the Custodian revokes exactly as it would for
+  an explicit reject. Acceptance: a test seeding a row with `expires_at` in the past proves the
+  sweep expires it and the Custodian's grant ends up `REVOKED` on-ledger. **Done:**
+  `spawn_ttl_sweep` (`medmesh-node/src/lib.rs`, polls every `TTL_SWEEP_INTERVAL` = 30s); proven
+  by the new `push_ttl_expiry.rs` (a near-zero `sharing.push_accept_ttl_ms` makes the row overdue
+  immediately, so the sweep's first tick expires it and revokes the grant on-ledger with no
+  operator action). Surfaced a real transport bug fixed as ADR-0051 (libp2p's default 10s
+  `idle_connection_timeout` was dropping the connection during the TTL's idle gap).
+
 ### T2 — Operational readiness: health, metrics, audit, diagnostics
 - **Precondition:** T1.
 - **Change:** complete `medmesh-api` read endpoints (`/transfers`, `/audit`, `/organizations`,

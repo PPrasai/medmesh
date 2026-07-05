@@ -30,11 +30,11 @@ async-trait.workspace = true
 futures.workspace = true
 ed25519-dalek.workspace = true
 parity-scale-codec.workspace = true
+chrono.workspace = true
 
 [dev-dependencies]
 serde_json.workspace = true
 reqwest.workspace = true
-chrono.workspace = true
 uuid.workspace = true
 subxt.workspace = true
 subxt-signer.workspace = true

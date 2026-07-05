@@ -10,6 +10,37 @@ ledger spike). These decisions are binding on the specs, contracts, and plans in
 
 ---
 
+## 2026-07-06 — ADR-0051 — libp2p swarm `idle_connection_timeout` raised from the 10s default to 1h
+- Context: M8 T1 UC-14 task (l)'s TTL auto-revoke integration test
+  (`medmesh-node/tests/push_ttl_expiry.rs`) — the first test with a deliberately long gap of
+  zero P2P traffic between the `AccessGranted` notification and the next control message (the
+  whole point of a TTL sweep is tolerating an unattended push) — failed with
+  `TransportError::PeerNotConnected` when the background sweep (`spawn_ttl_sweep`,
+  `medmesh-node/src/lib.rs`) tried to send `RejectTransfer`. Root cause: `build_swarm`
+  (`medmesh-transport/src/swarm.rs`) never set `idle_connection_timeout`, so libp2p-swarm's own
+  default of 10s applied — the connection to the bootstrap peer was closed well before the
+  sweep fired. `redial_or_forget`'s automatic reconnect (the dialer side already redials on
+  `ConnectionClosed`) is asynchronous, so a send attempted right as the timeout fires can race a
+  still-in-progress redial and fail outright — and because the TTL sweep only calls
+  `list_overdue` for rows still `PENDING_ACCEPT`, a failed notify here isn't retried on the next
+  tick (the row already moved to `EXPIRED`), unlike the `pending_operations` outbox pattern
+  (UC-9) which does retry.
+- Decision: set `idle_connection_timeout` to 1 hour via `SwarmBuilder::with_swarm_config` in
+  `build_swarm`, comfortably covering both the accept-gate TTL sweep interval
+  (`TTL_SWEEP_INTERVAL`, 30s) and ordinary operator pauses between grants, so a known consortium
+  peer's connection survives realistic control-plane quiet periods instead of dropping and
+  redialing on every idle window.
+- Why: a permissioned consortium mesh (fixed `bootstrap_peers`, not a public DHT) has no reason
+  to aggressively tear down idle connections between known members — the 10s default is tuned
+  for public/untrusted swarms, not this topology; the actual fix is at the transport layer, not
+  a retry loop bolted onto one caller.
+- Rules out: adding retry/backoff specifically to `spawn_ttl_sweep`'s notify call (treats the
+  symptom at one call site instead of the shared root cause every P2P notifier has); an
+  unbounded/infinite idle timeout (removes a real safety net for genuinely dead peers).
+- Status: accepted
+
+---
+
 ## 2026-07-05 — ADR-0050 — `TransferReceipt` carries `operation_id`; its signature covers the pallet's exact `complete_transfer` byte layout
 - Context: M8 T1 task (g)'s real two-node integration test (the seam-catcher this milestone
   exists to run) drove a genuine `TransferRequested → AccessGranted → TransferCompleted`
