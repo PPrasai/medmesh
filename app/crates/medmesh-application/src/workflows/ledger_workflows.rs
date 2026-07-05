@@ -78,6 +78,33 @@ pub async fn register_study(
     Ok(submit_or_queue(ledger, outbox, "StudyRegistered", event).await?)
 }
 
+pub struct RequestTransferInput {
+    pub operation_id: OperationId,
+    pub federation_study_id: FederationStudyId,
+    /// The requesting Consumer -- also `TransferRequested`'s writer (`05_protocol_and_ledger.md`
+    /// §8).
+    pub consumer_org_id: OrganizationId,
+}
+
+/// The Consumer commits `TransferRequested` (request-first, UC-2). No prior state to enforce --
+/// like registration, a request is always valid to submit; the Custodian's `AccessGranted`
+/// decision is what the access-lifecycle state machine actually gates.
+pub async fn request_transfer(
+    ledger: &dyn LedgerPort,
+    outbox: &dyn OutboxPort,
+    input: RequestTransferInput,
+) -> Result<SubmitOutcome, WorkflowError> {
+    let event = OnLedgerEventPayload::TransferRequested {
+        base: base(
+            input.operation_id,
+            input.federation_study_id,
+            input.consumer_org_id,
+        ),
+        consumer_org_id: input.consumer_org_id,
+    };
+    Ok(submit_or_queue(ledger, outbox, "TransferRequested", event).await?)
+}
+
 pub struct GrantAccessInput {
     pub operation_id: OperationId,
     pub federation_study_id: FederationStudyId,

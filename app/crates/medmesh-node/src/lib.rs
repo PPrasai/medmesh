@@ -160,12 +160,19 @@ pub async fn bootstrap(config: &RawConfig) -> anyhow::Result<BootedNode> {
             config.admin_api.token_source.env_var
         )
     })?;
+    let node_secret_key =
+        identity::load_node_signing_seed(&config.node_identity.node_private_key_source)
+            .context("failed to materialize node signing seed")?;
     let admin_state = medmesh_api::AdminState {
         ledger,
         outbox,
         own_org_id: config.node_identity.organization_id,
+        own_node_id: config.node_identity.node_id,
         admin_token: Arc::from(admin_token.as_str()),
         inbound_shares: Arc::new(medmesh_storage::SqliteInboundShareStore::new(db.clone())),
+        access_requests: Arc::new(medmesh_storage::SqliteAccessRequestStore::new(db.clone())),
+        transport: transport.clone(),
+        node_secret_key: Arc::new(node_secret_key),
     };
 
     let router = medmesh_api::router(health_state, admin_state);

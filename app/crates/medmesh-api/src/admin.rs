@@ -7,16 +7,20 @@ use std::sync::Arc;
 
 use axum::extract::{Path, State};
 use axum::http::{HeaderMap, StatusCode};
-use axum::routing::post;
+use axum::routing::{get, post};
 use axum::{Json, Router};
 use medmesh_application::{
-    grant_access, register_study, GrantAccessInput, RegisterStudyInput, WorkflowError,
+    grant_access, notify_request_transfer, register_study, request_transfer, GrantAccessInput,
+    RegisterStudyInput, RequestTransferInput, WorkflowError,
 };
 use medmesh_core::{
-    CustodianAccessState, FederationPatientId, FederationStudyId, InboundShareStatus, OperationId,
-    OrganizationId,
+    CustodianAccessState, FederationPatientId, FederationStudyId, InboundShareStatus, NodeId,
+    OperationId, OrganizationId, TransferDirection,
 };
-use medmesh_ports::{InboundShareStoreError, InboundShareStorePort, LedgerPort, OutboxPort};
+use medmesh_ports::{
+    AccessRequestRow, AccessRequestStoreError, AccessRequestStorePort, InboundShareStoreError,
+    InboundShareStorePort, LedgerPort, OutboxPort, TransportPort,
+};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -30,9 +34,20 @@ pub struct AdminState {
     pub outbox: Arc<dyn OutboxPort>,
     /// This node's own organization id — the Custodian for every study it registers.
     pub own_org_id: OrganizationId,
+    /// This node's own libp2p-layer identity — the `sender_node_id` on any P2P envelope this
+    /// node originates (M8 T1 UC-2/UC-3).
+    pub own_node_id: NodeId,
     pub admin_token: Arc<str>,
     /// Push accept-gate state (M6 T5, ADR-0025).
     pub inbound_shares: Arc<dyn InboundShareStorePort>,
+    /// Durable, queryable record of request-first transfers (UC-2, M8 T1), both directions.
+    pub access_requests: Arc<dyn AccessRequestStorePort>,
+    /// Sends the best-effort P2P `RequestTransfer` notification alongside the ledger-
+    /// authoritative `TransferRequested` event (M8 T1 UC-2).
+    pub transport: Arc<dyn TransportPort>,
+    /// This node's raw Ed25519 seed, used to sign P2P envelopes (ADR-0016) -- distinct from
+    /// the libp2p `Keypair` derived from the same seed for swarm/noise transport identity.
+    pub node_secret_key: Arc<[u8; 32]>,
 }
 
 /// Acting-user attribution (ADR-0032): the node has no session model of its own, so the caller
@@ -242,6 +257,150 @@ async fn post_revoke(
     ))
 }
 
+#[derive(Debug, Deserialize)]
+struct RequestTransferInputDto {
+    federation_study_id: Uuid,
+    custodian_org_id: Uuid,
+    /// Operator-supplied; no peer directory service exists yet (M8 T1 UC-2 design decision).
+    custodian_node_id: Uuid,
+    #[serde(default)]
+    reason_for_access: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+struct AccessRequestDto {
+    request_id: Uuid,
+    direction: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    federation_study_id: Option<Uuid>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    federation_patient_id: Option<Uuid>,
+    counterparty_org_id: Uuid,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    reason_for_access: Option<String>,
+    emergency: bool,
+    status: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    requested_by_user: Option<String>,
+}
+
+impl From<AccessRequestRow> for AccessRequestDto {
+    fn from(row: AccessRequestRow) -> Self {
+        Self {
+            request_id: row.request_id.as_uuid(),
+            direction: row.direction.as_str(),
+            federation_study_id: row.federation_study_id.map(|id| id.as_uuid()),
+            federation_patient_id: row.federation_patient_id.map(|id| id.as_uuid()),
+            counterparty_org_id: row.counterparty_org_id.as_uuid(),
+            reason_for_access: row.reason_for_access,
+            emergency: row.emergency,
+            status: row.status.as_str().to_string(),
+            requested_by_user: row.requested_by_user,
+        }
+    }
+}
+
+fn access_request_store_err(e: AccessRequestStoreError) -> (StatusCode, Json<ErrorDto>) {
+    let status = match &e {
+        AccessRequestStoreError::NotPending(_) => StatusCode::CONFLICT,
+        AccessRequestStoreError::NotFound(_) => StatusCode::NOT_FOUND,
+        AccessRequestStoreError::Storage(_) => StatusCode::BAD_GATEWAY,
+    };
+    (
+        status,
+        Json(ErrorDto {
+            error: e.to_string(),
+        }),
+    )
+}
+
+/// The Consumer's request-first entry point (UC-2): commits `TransferRequested` to the
+/// ledger (authoritative), records a local OUTBOUND `access_requests` row, then best-effort
+/// notifies the custodian's node over P2P so its operator sees the request immediately in
+/// `GET /access-requests` instead of waiting on ledger sync.
+async fn post_transfers(
+    State(state): State<AdminState>,
+    headers: HeaderMap,
+    Json(input): Json<RequestTransferInputDto>,
+) -> Result<(StatusCode, Json<AccessRequestDto>), (StatusCode, Json<ErrorDto>)> {
+    check_auth(&headers, &state.admin_token)?;
+
+    let operation_id = OperationId::new_v4();
+    let federation_study_id = FederationStudyId::from(input.federation_study_id);
+    let custodian_node_id = NodeId::from(input.custodian_node_id);
+
+    request_transfer(
+        state.ledger.as_ref(),
+        state.outbox.as_ref(),
+        RequestTransferInput {
+            operation_id,
+            federation_study_id,
+            consumer_org_id: state.own_org_id,
+        },
+    )
+    .await
+    .map_err(workflow_err)?;
+
+    let row = AccessRequestRow {
+        request_id: operation_id,
+        direction: TransferDirection::Outbound,
+        federation_patient_id: None,
+        federation_study_id: Some(federation_study_id),
+        counterparty_org_id: OrganizationId::from(input.custodian_org_id),
+        reason_for_access: input.reason_for_access,
+        emergency: false,
+        status: medmesh_core::AccessRequestStatus::Pending,
+        requested_by_user: acting_user(&headers),
+    };
+    state
+        .access_requests
+        .create(row.clone())
+        .await
+        .map_err(access_request_store_err)?;
+
+    if let Err(e) = notify_request_transfer(
+        state.transport.as_ref(),
+        state.node_secret_key.as_ref().as_slice(),
+        state.own_node_id,
+        custodian_node_id,
+        operation_id,
+        federation_study_id,
+        state.own_org_id,
+    )
+    .await
+    {
+        tracing::error!(
+            error = %e,
+            %custodian_node_id,
+            "failed to send RequestTransfer P2P notification (TransferRequested is already \
+             committed and remains authoritative)"
+        );
+    }
+
+    Ok((StatusCode::CREATED, Json(row.into())))
+}
+
+/// The Custodian's queue of pending inbound transfer requests (UC-2): populated either by this
+/// node's own inbound envelope dispatch (M8 T1 task e) when a `RequestTransfer` notification
+/// arrives, or reconciled from ledger sync if the P2P notification never did.
+async fn get_access_requests(
+    State(state): State<AdminState>,
+    headers: HeaderMap,
+) -> Result<(StatusCode, Json<Vec<AccessRequestDto>>), (StatusCode, Json<ErrorDto>)> {
+    check_auth(&headers, &state.admin_token)?;
+
+    let rows = state
+        .access_requests
+        .list_pending(TransferDirection::Inbound)
+        .await
+        .map_err(access_request_store_err)?;
+
+    Ok((
+        StatusCode::OK,
+        Json(rows.into_iter().map(AccessRequestDto::from).collect()),
+    ))
+}
+
 #[derive(Debug, Serialize)]
 struct InboundShareDto {
     grant_operation_id: Uuid,
@@ -346,5 +505,7 @@ pub fn router(state: AdminState) -> Router {
             "/inbound-shares/:grant_operation_id/reject",
             post(post_inbound_share_reject),
         )
+        .route("/transfers", post(post_transfers))
+        .route("/access-requests", get(get_access_requests))
         .with_state(state)
 }

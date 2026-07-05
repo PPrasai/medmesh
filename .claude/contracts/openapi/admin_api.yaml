@@ -107,6 +107,32 @@ paths:
       responses:
         "200": { description: OK, content: { application/json: { schema: { type: array, items: { $ref: "#/components/schemas/Transfer" } } } } }
         "401": { description: Unauthorized, content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
+    post:
+      summary: Request a transfer from a custodian (Consumer, request-first, UC-2)
+      operationId: requestTransfer
+      description: >
+        Commits TransferRequested to the ledger (authoritative) and records a local OUTBOUND
+        access_requests row. Also best-effort notifies the custodian's node over P2P
+        (custodian_node_id) so its operator sees the request immediately in GET
+        /access-requests rather than waiting on ledger sync -- delivery failure does not fail
+        this request. No peer directory service exists yet (M8 T1 design decision), so the
+        operator supplies custodian_node_id explicitly.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/RequestTransferInput" }
+      responses:
+        "201": { description: Request submitted and queued to the ledger, content: { application/json: { schema: { $ref: "#/components/schemas/AccessRequest" } } } }
+        "400": { description: Validation error, content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
+        "401": { description: Unauthorized, content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
+  /access-requests:
+    get:
+      summary: List pending inbound transfer requests (Custodian, UC-2)
+      operationId: listAccessRequests
+      responses:
+        "200": { description: OK, content: { application/json: { schema: { type: array, items: { $ref: "#/components/schemas/AccessRequest" } } } } }
+        "401": { description: Unauthorized, content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
   /audit:
     get:
       summary: View local audit history (no PHI)
@@ -185,6 +211,28 @@ components:
         from_org: { type: string, format: uuid }
         status: { type: string, enum: [PENDING_ACCEPT, ACCEPTED, REJECTED, EXPIRED] }
         decided_by_user: { type: string, nullable: true, description: "Acting user who accepted/rejected (ADR-0032); null until decided." }
+    RequestTransferInput:
+      type: object
+      required: [federation_study_id, custodian_org_id, custodian_node_id]
+      additionalProperties: false
+      properties:
+        federation_study_id: { type: string, format: uuid }
+        custodian_org_id: { type: string, format: uuid }
+        custodian_node_id: { type: string, format: uuid, description: "Operator-supplied; no peer directory service exists yet (M8 T1)." }
+        reason_for_access: { type: string, nullable: true }
+    AccessRequest:
+      type: object
+      required: [request_id, direction, counterparty_org_id, status, emergency]
+      properties:
+        request_id: { type: string, format: uuid }
+        direction: { type: string, enum: [INBOUND, OUTBOUND] }
+        federation_study_id: { type: string, format: uuid, nullable: true }
+        federation_patient_id: { type: string, format: uuid, nullable: true }
+        counterparty_org_id: { type: string, format: uuid }
+        reason_for_access: { type: string, nullable: true }
+        emergency: { type: boolean }
+        status: { type: string, enum: [PENDING, APPROVED, DENIED, EXPIRED] }
+        requested_by_user: { type: string, nullable: true }
     Transfer:
       type: object
       required: [transfer_id, federation_study_id, status, bytes_transferred]

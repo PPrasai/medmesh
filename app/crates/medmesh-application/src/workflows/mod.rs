@@ -7,8 +7,9 @@ mod noop;
 mod two_step;
 
 pub use ledger_workflows::{
-    acknowledge_deletion, grant_access, register_study, revoke_access, DeletionAckInput,
-    GrantAccessInput, RegisterStudyInput, RevokeAccessInput, WorkflowError,
+    acknowledge_deletion, grant_access, register_study, request_transfer, revoke_access,
+    DeletionAckInput, GrantAccessInput, RegisterStudyInput, RequestTransferInput,
+    RevokeAccessInput, WorkflowError,
 };
 pub use noop::run_noop_workflow;
 pub use two_step::{SagaError, SagaProgress, TwoStepSaga};

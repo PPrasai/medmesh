@@ -15,6 +15,14 @@ pub fn load_node_keypair(source: &KeySource) -> anyhow::Result<Keypair> {
     Ok(Keypair::from(ed25519::Keypair::from(secret)))
 }
 
+/// Loads this node's own Ed25519 seed as raw bytes -- used by `medmesh-application` to sign
+/// P2P protocol envelopes (`medmesh_protocol::sign_ed25519`, ADR-0016) with the node key,
+/// distinct from the libp2p `Keypair` (`load_node_keypair`) derived from the same seed for
+/// swarm/noise transport identity.
+pub fn load_node_signing_seed(source: &KeySource) -> anyhow::Result<[u8; 32]> {
+    load_seed_bytes(source)
+}
+
 /// Loads this node's org-level Ed25519 signing key (ADR-0011) -- the key that signs every
 /// on-ledger event's embedded content, distinct from the libp2p node identity key `PeerId` is
 /// derived from. `organization_key_source` is optional: when omitted, this node signs ledger
