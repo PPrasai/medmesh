@@ -1,6 +1,7 @@
 //! Composition root: DI, startup, supervision, shutdown. No business logic — wires adapter
 //! implementations into `medmesh-application` (04_architecture.md §3).
 
+mod dispatch;
 mod identity;
 
 use std::collections::HashSet;
@@ -24,6 +25,8 @@ use tokio::net::TcpListener;
 use tokio::sync::{broadcast, mpsc, Notify};
 use tokio::task::JoinHandle;
 
+pub use dispatch::DispatchContext;
+
 /// How often the UC-9 background task polls the ledger's reachability and, once reachable,
 /// drains anything `pending_operations` queued while it was down.
 const LEDGER_POLL_INTERVAL: Duration = Duration::from_secs(5);
@@ -40,6 +43,10 @@ pub struct BootedNode {
     /// a later-wired `medmesh-application` service send/receive arbitrary protocol messages
     /// with a `READY` peer, not just the handshake.
     pub transport: Arc<Libp2pTransport>,
+    /// Everything the inbound P2P dispatch coordinator (M8 T1 UC-2/UC-3, ADR-0037) runs on --
+    /// also reused by the grant-auto-push watcher (task f) to correlate a sent proposal with
+    /// its eventual accept.
+    pub dispatch: DispatchContext,
     server_task: JoinHandle<Result<(), std::io::Error>>,
 }
 
@@ -110,6 +117,7 @@ pub async fn bootstrap(config: &RawConfig) -> anyhow::Result<BootedNode> {
 
     let peer_cache: Arc<dyn medmesh_ports::PeerCachePort> =
         Arc::new(medmesh_storage::SqlitePeerCache::new(db.clone()));
+    let dispatch_peer_cache = peer_cache.clone();
     let (events_tx, _) = broadcast::channel::<TransportEvent>(64);
     let force_disconnect = Arc::new(Notify::new());
     let peers = Arc::new(AtomicU32::new(0));
@@ -139,12 +147,13 @@ pub async fn bootstrap(config: &RawConfig) -> anyhow::Result<BootedNode> {
 
     let outbox: Arc<dyn medmesh_ports::OutboxPort> =
         Arc::new(medmesh_storage::SqliteOutbox::new(db.clone()));
-    let idempotency_store = Arc::new(medmesh_storage::SqliteIdempotencyStore::new(db.clone()));
+    let idempotency_store: Arc<dyn medmesh_ports::IdempotencyStorePort> =
+        Arc::new(medmesh_storage::SqliteIdempotencyStore::new(db.clone()));
     let ledger_up = Arc::new(AtomicBool::new(false));
     spawn_ledger_reconciler(
         ledger.clone(),
         outbox.clone(),
-        idempotency_store,
+        idempotency_store.clone(),
         ledger_up.clone(),
     );
 
@@ -160,9 +169,35 @@ pub async fn bootstrap(config: &RawConfig) -> anyhow::Result<BootedNode> {
             config.admin_api.token_source.env_var
         )
     })?;
-    let node_secret_key =
+    let node_secret_key = Arc::new(
         identity::load_node_signing_seed(&config.node_identity.node_private_key_source)
-            .context("failed to materialize node signing seed")?;
+            .context("failed to materialize node signing seed")?,
+    );
+    let access_requests: Arc<dyn medmesh_ports::AccessRequestStorePort> =
+        Arc::new(medmesh_storage::SqliteAccessRequestStore::new(db.clone()));
+    let sessions: Arc<dyn medmesh_ports::TransferSessionStorePort> =
+        Arc::new(medmesh_storage::SqliteTransferSessionStore::new(db.clone()));
+    let replay_guard: Arc<dyn medmesh_ports::ReplayGuardPort> =
+        Arc::new(medmesh_storage::SqliteReplayGuard::new(db.clone()));
+
+    let dispatch_ctx = DispatchContext::new(
+        transport.clone(),
+        dispatch_peer_cache,
+        replay_guard,
+        idempotency_store,
+        access_requests.clone(),
+        sessions,
+        ledger.clone(),
+        outbox.clone(),
+        config.node_identity.organization_id,
+        config.node_identity.node_id,
+        node_secret_key.clone(),
+        config.transport_limits.chunk_size_min_bytes,
+        config.transport_limits.chunk_size_max_bytes,
+        config.transport_limits.spool_directory_path.clone(),
+    );
+    dispatch::spawn_dispatch_coordinator(dispatch_ctx.clone());
+
     let admin_state = medmesh_api::AdminState {
         ledger,
         outbox,
@@ -170,9 +205,9 @@ pub async fn bootstrap(config: &RawConfig) -> anyhow::Result<BootedNode> {
         own_node_id: config.node_identity.node_id,
         admin_token: Arc::from(admin_token.as_str()),
         inbound_shares: Arc::new(medmesh_storage::SqliteInboundShareStore::new(db.clone())),
-        access_requests: Arc::new(medmesh_storage::SqliteAccessRequestStore::new(db.clone())),
+        access_requests,
         transport: transport.clone(),
-        node_secret_key: Arc::new(node_secret_key),
+        node_secret_key,
     };
 
     let router = medmesh_api::router(health_state, admin_state);
@@ -194,6 +229,7 @@ pub async fn bootstrap(config: &RawConfig) -> anyhow::Result<BootedNode> {
         swarm_listen_addrs,
         local_addr,
         transport,
+        dispatch: dispatch_ctx,
         server_task,
     })
 }
@@ -206,7 +242,7 @@ pub async fn bootstrap(config: &RawConfig) -> anyhow::Result<BootedNode> {
 fn spawn_ledger_reconciler(
     ledger: Arc<dyn LedgerPort>,
     outbox: Arc<dyn medmesh_ports::OutboxPort>,
-    idempotency_store: Arc<medmesh_storage::SqliteIdempotencyStore>,
+    idempotency_store: Arc<dyn medmesh_ports::IdempotencyStorePort>,
     ledger_up: Arc<AtomicBool>,
 ) {
     tokio::spawn(async move {

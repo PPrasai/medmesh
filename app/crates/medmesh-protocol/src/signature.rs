@@ -26,12 +26,12 @@ pub fn sign_ed25519(secret_key: &[u8], message: &[u8]) -> Result<[u8; 64], Signa
     Ok(signing_key.sign(message).to_bytes())
 }
 
-/// Decodes a lowercase-hex signature (the wire representation
-/// `TransferReceipt.consumer_receipt_signature` uses) back into raw bytes for `verify_ed25519`.
-/// An odd length or a non-hex character is `MalformedSignature`, never a panic -- no `hex`
-/// crate dependency exists in this workspace, so this mirrors the manual encode already used by
-/// `transfer_session.rs`'s tests.
-pub fn decode_hex_signature(hex: &str) -> Result<Vec<u8>, SignatureError> {
+/// Decodes a lowercase-hex string (the wire representation both
+/// `TransferReceipt.consumer_receipt_signature` and `medmesh-transport`'s stored peer public
+/// keys use, `node_loop.rs`'s `to_hex`) back into raw bytes. An odd length or a non-hex
+/// character is `MalformedSignature`, never a panic -- no `hex` crate dependency exists in this
+/// workspace, so this mirrors the manual encode already used by `transfer_session.rs`'s tests.
+pub fn decode_hex(hex: &str) -> Result<Vec<u8>, SignatureError> {
     if !hex.len().is_multiple_of(2) {
         return Err(SignatureError::MalformedSignature);
     }
@@ -111,23 +111,23 @@ mod tests {
     }
 
     #[test]
-    fn decode_hex_signature_round_trips_a_real_signature() {
+    fn decode_hex_round_trips_a_real_signature() {
         let signing_key = SigningKey::from_bytes(&[11u8; 32]);
         let signature = signing_key.sign(b"receipt bytes").to_bytes();
         let hex: String = signature.iter().map(|b| format!("{b:02x}")).collect();
 
-        let decoded = decode_hex_signature(&hex).expect("valid hex decodes");
+        let decoded = decode_hex(&hex).expect("valid hex decodes");
         assert_eq!(decoded, signature.to_vec());
     }
 
     #[test]
-    fn decode_hex_signature_rejects_odd_length_and_non_hex() {
+    fn decode_hex_rejects_odd_length_and_non_hex() {
         assert!(matches!(
-            decode_hex_signature("abc"),
+            decode_hex("abc"),
             Err(SignatureError::MalformedSignature)
         ));
         assert!(matches!(
-            decode_hex_signature("zz"),
+            decode_hex("zz"),
             Err(SignatureError::MalformedSignature)
         ));
     }

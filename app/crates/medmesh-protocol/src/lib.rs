@@ -20,7 +20,7 @@ pub use handshake::{
 };
 pub use message_type::{is_known_message_type, KNOWN_MESSAGE_TYPES};
 pub use replay::{check_replay, ReplayCheck, ReplayRejection};
-pub use signature::{decode_hex_signature, sign_ed25519, verify_ed25519, SignatureError};
+pub use signature::{decode_hex, sign_ed25519, verify_ed25519, SignatureError};
 pub use transfer_session::{
     negotiate_chunk_size, TransferReceipt, TransferSessionAccept, TransferSessionProposal,
     TRANSFER_PROTOCOL_ID,

@@ -34,9 +34,13 @@ fn now_nanos() -> u128 {
 }
 
 /// Builds and signs (node key, ADR-0016) a control-plane envelope. Shared by every P2P
-/// notification this module sends (`notify_request_transfer` today; task (e)'s
-/// `TransferSessionAccept` reply reuses this too).
-pub(crate) fn build_signed_envelope(
+/// notification this module sends (`notify_request_transfer`) and by `medmesh-node`'s inbound
+/// dispatch coordinator, which needs the same primitive to build its `TransferSessionProposal`/
+/// `TransferSessionAccept` messages -- those need a live `StreamingTransfer<Libp2pTransport>`
+/// (`application -> transfer` is a forbidden edge, `04_architecture.md` §3) so they're
+/// orchestrated in `medmesh-node` directly, not here, but envelope construction itself is
+/// adapter-agnostic and belongs in one place.
+pub fn build_signed_envelope(
     node_secret_key: &[u8],
     sender_node_id: NodeId,
     message_type: &str,

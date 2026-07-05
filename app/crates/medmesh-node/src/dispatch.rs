@@ -1,0 +1,374 @@
+//! Inbound P2P envelope dispatch coordinator (M8 T1 UC-2/UC-3 task e, ADR-0037). Subscribes to
+//! the transport's control-plane events, decodes each `Inbound` payload as a signed `Envelope`,
+//! runs it through `medmesh-application`'s verify -> replay -> idempotency seam, then dispatches
+//! by `message_type`. `RequestTransfer`/`TransferReceipt` delegate to
+//! `medmesh_application::transfer_workflows` (ports + protocol only); `TransferSessionProposal`/
+//! `TransferSessionAccept` are handled here directly since they need a live
+//! `StreamingTransfer<Libp2pTransport>`, which `medmesh-application` must never construct
+//! (`04_architecture.md` §3: `application -> transfer` is a forbidden dependency edge).
+
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
+
+use medmesh_core::{CustodianAccessState, NodeId, OperationId, OrganizationId};
+use medmesh_ports::{
+    AccessRequestStorePort, IdempotencyStorePort, LedgerPort, OutboxPort, PeerCachePort,
+    ReplayGuardPort, TransferPort, TransferSessionStorePort, TransportEvent, TransportPort,
+};
+use medmesh_protocol::{
+    decode_hex, Envelope, TransferReceipt, TransferSessionAccept, TransferSessionProposal,
+};
+use medmesh_transfer::{accept_proposal, create_outbound_session, StreamingTransfer};
+use medmesh_transport::Libp2pTransport;
+use parity_scale_codec::{Decode, Encode};
+
+/// A proposal this node (as Custodian) has sent and is awaiting the matching
+/// `TransferSessionAccept` for -- kept in memory only, keyed by `grant_operation_id`. A restart
+/// between sending a proposal and receiving its accept loses this specific in-flight
+/// negotiation (the study export is re-triggerable by the operator); full crash-recovery of an
+/// in-flight *negotiation* -- as opposed to an in-flight *transfer*, which `transfer_sessions`
+/// already survives via M6 T3 -- is a known limitation tracked for UC-8, out of scope for M8 T1.
+struct PendingProposal {
+    proposal: TransferSessionProposal,
+    spool_path: String,
+}
+
+/// Everything the coordinator needs, gathered by `medmesh_node::bootstrap`. Cheap to `Clone`
+/// (every field is an `Arc`), so the coordinator's spawned task owns an independent copy.
+#[derive(Clone)]
+pub struct DispatchContext {
+    pub transport: Arc<Libp2pTransport>,
+    pub peer_cache: Arc<dyn PeerCachePort>,
+    pub replay_guard: Arc<dyn ReplayGuardPort>,
+    pub idempotency_store: Arc<dyn IdempotencyStorePort>,
+    pub access_requests: Arc<dyn AccessRequestStorePort>,
+    pub sessions: Arc<dyn TransferSessionStorePort>,
+    pub ledger: Arc<dyn LedgerPort>,
+    pub outbox: Arc<dyn OutboxPort>,
+    pub own_org_id: OrganizationId,
+    pub own_node_id: NodeId,
+    pub node_secret_key: Arc<[u8; 32]>,
+    pub chunk_min: u32,
+    pub chunk_max: u32,
+    pub spool_dir: String,
+    pending_proposals: Arc<Mutex<HashMap<OperationId, PendingProposal>>>,
+}
+
+impl DispatchContext {
+    /// `pending_proposals` starts empty; every field the caller supplies is already wired by
+    /// `bootstrap`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn new(
+        transport: Arc<Libp2pTransport>,
+        peer_cache: Arc<dyn PeerCachePort>,
+        replay_guard: Arc<dyn ReplayGuardPort>,
+        idempotency_store: Arc<dyn IdempotencyStorePort>,
+        access_requests: Arc<dyn AccessRequestStorePort>,
+        sessions: Arc<dyn TransferSessionStorePort>,
+        ledger: Arc<dyn LedgerPort>,
+        outbox: Arc<dyn OutboxPort>,
+        own_org_id: OrganizationId,
+        own_node_id: NodeId,
+        node_secret_key: Arc<[u8; 32]>,
+        chunk_min: u32,
+        chunk_max: u32,
+        spool_dir: String,
+    ) -> Self {
+        Self {
+            transport,
+            peer_cache,
+            replay_guard,
+            idempotency_store,
+            access_requests,
+            sessions,
+            ledger,
+            outbox,
+            own_org_id,
+            own_node_id,
+            node_secret_key,
+            chunk_min,
+            chunk_max,
+            spool_dir,
+            pending_proposals: Arc::new(Mutex::new(HashMap::new())),
+        }
+    }
+
+    /// Records a proposal this node just sent as Custodian (task f's `grant_access` auto-push),
+    /// so the matching `TransferSessionAccept` can be correlated back to it once it arrives.
+    pub fn remember_sent_proposal(&self, proposal: TransferSessionProposal, spool_path: String) {
+        self.pending_proposals.lock().unwrap().insert(
+            proposal.grant_operation_id,
+            PendingProposal {
+                proposal,
+                spool_path,
+            },
+        );
+    }
+}
+
+/// Spawns the coordinator as a background task. Never returns except on an unrecoverable
+/// transport failure (subscribe error, or the event stream closing) -- both are logged, since a
+/// silently-dead dispatcher would look identical to "no inbound traffic" from the outside.
+pub fn spawn_dispatch_coordinator(ctx: DispatchContext) {
+    tokio::spawn(async move {
+        let mut events = match ctx.transport.subscribe().await {
+            Ok(events) => events,
+            Err(e) => {
+                tracing::error!(
+                    error = %e,
+                    "dispatch coordinator failed to subscribe to transport events; inbound P2P \
+                     messages will never be processed"
+                );
+                return;
+            }
+        };
+        loop {
+            match events.recv().await {
+                Ok(TransportEvent::Inbound { from, payload }) => {
+                    if let Err(e) = handle_envelope(&ctx, from, payload).await {
+                        tracing::error!(error = %e, %from, "failed to process inbound envelope");
+                    }
+                }
+                Ok(_) => {}
+                Err(tokio::sync::broadcast::error::RecvError::Lagged(skipped)) => {
+                    tracing::error!(
+                        skipped,
+                        "dispatch coordinator lagged behind the transport event stream"
+                    );
+                }
+                Err(tokio::sync::broadcast::error::RecvError::Closed) => {
+                    tracing::error!("transport event stream closed; dispatch coordinator exiting");
+                    return;
+                }
+            }
+        }
+    });
+}
+
+async fn handle_envelope(
+    ctx: &DispatchContext,
+    from: NodeId,
+    payload: Vec<u8>,
+) -> anyhow::Result<()> {
+    let envelope = Envelope::decode(&mut &payload[..])
+        .map_err(|e| anyhow::anyhow!("failed to decode envelope: {e}"))?;
+
+    anyhow::ensure!(
+        envelope.sender_node_id == from,
+        "envelope claims sender {} but transport authenticated {from}",
+        envelope.sender_node_id
+    );
+
+    let Some(public_key_hex) = ctx
+        .peer_cache
+        .public_key_for_node(from)
+        .await
+        .map_err(|e| anyhow::anyhow!("peer cache lookup failed: {e}"))?
+    else {
+        anyhow::bail!("no known public key for sender {from} -- cannot verify envelope signature");
+    };
+    let public_key = decode_hex(&public_key_hex)
+        .map_err(|e| anyhow::anyhow!("stored public key is not valid hex: {e}"))?;
+
+    let inbound_ctx = medmesh_application::InboundContext {
+        replay_guard: ctx.replay_guard.as_ref(),
+        idempotency_store: ctx.idempotency_store.as_ref(),
+    };
+    let outcome = medmesh_application::handle_inbound(&envelope, &public_key, &inbound_ctx, || {
+        "processed".to_string()
+    })
+    .await?;
+
+    // A replayed/duplicate delivery already ran its side effect on the original delivery --
+    // dispatching again would double-process (a second access_requests row, a second
+    // TransferCompleted commit, ...).
+    if matches!(
+        outcome,
+        medmesh_application::InboundOutcome::ReplayedCachedResult { .. }
+    ) {
+        return Ok(());
+    }
+
+    match envelope.message_type.as_str() {
+        "RequestTransfer" => {
+            medmesh_application::handle_request_transfer_notification(
+                ctx.access_requests.as_ref(),
+                envelope.operation_id,
+                &envelope.payload,
+            )
+            .await?;
+        }
+        "TransferSessionProposal" => {
+            handle_transfer_session_proposal(ctx, from, &envelope.payload).await?;
+        }
+        "TransferSessionAccept" => {
+            handle_transfer_session_accept(ctx, from, &envelope.payload).await?;
+        }
+        "TransferReceipt" => {
+            handle_transfer_receipt(ctx, from, envelope.operation_id, &envelope.payload).await?;
+        }
+        other => {
+            tracing::debug!(
+                message_type = %other,
+                "no dispatch handler for this message_type (accepted at the envelope layer, \
+                 ignored at dispatch)"
+            );
+        }
+    }
+    Ok(())
+}
+
+/// Consumer side: a Custodian just proposed a transfer. Negotiate it, persist the inbound
+/// session row, start receiving in the background, and reply with the negotiated accept.
+async fn handle_transfer_session_proposal(
+    ctx: &DispatchContext,
+    custodian: NodeId,
+    payload: &[u8],
+) -> anyhow::Result<()> {
+    let proposal = TransferSessionProposal::decode(&mut &payload[..])
+        .map_err(|e| anyhow::anyhow!("failed to decode TransferSessionProposal: {e}"))?;
+
+    let spool_path = format!(
+        "{}/{}.spool",
+        ctx.spool_dir.trim_end_matches('/'),
+        proposal.grant_operation_id.as_uuid()
+    );
+    let (transfer_id, accept) = accept_proposal(
+        ctx.sessions.as_ref(),
+        &proposal,
+        custodian,
+        ctx.own_node_id,
+        ctx.chunk_min,
+        ctx.chunk_max,
+        spool_path,
+    )
+    .await
+    .map_err(|e| anyhow::anyhow!("accept_proposal failed: {e}"))?;
+
+    let transport = ctx.transport.clone();
+    let sessions = ctx.sessions.clone();
+    tokio::spawn(async move {
+        let engine = StreamingTransfer::new(transport, sessions);
+        if let Err(e) = engine.receive(transfer_id).await {
+            tracing::error!(error = %e, %transfer_id, "inbound transfer failed (UC-6)");
+        }
+    });
+
+    let reply = medmesh_application::build_signed_envelope(
+        ctx.node_secret_key.as_ref(),
+        ctx.own_node_id,
+        "TransferSessionAccept",
+        OperationId::new_v4(),
+        accept.encode(),
+    )
+    .map_err(|e| anyhow::anyhow!("failed to sign TransferSessionAccept: {e}"))?;
+    ctx.transport
+        .send(custodian, reply.encode())
+        .await
+        .map_err(|e| anyhow::anyhow!("failed to send TransferSessionAccept: {e}"))?;
+    Ok(())
+}
+
+/// Custodian side: the Consumer accepted a proposal this node sent earlier (task f's
+/// `grant_access` auto-push). Persist the outbound session row and start sending in the
+/// background.
+async fn handle_transfer_session_accept(
+    ctx: &DispatchContext,
+    consumer: NodeId,
+    payload: &[u8],
+) -> anyhow::Result<()> {
+    let accept = TransferSessionAccept::decode(&mut &payload[..])
+        .map_err(|e| anyhow::anyhow!("failed to decode TransferSessionAccept: {e}"))?;
+
+    if !accept.accepted {
+        tracing::warn!(
+            reason = ?accept.reject_reason,
+            grant_operation_id = %accept.grant_operation_id,
+            "consumer rejected the transfer session proposal"
+        );
+        ctx.pending_proposals
+            .lock()
+            .unwrap()
+            .remove(&accept.grant_operation_id);
+        return Ok(());
+    }
+
+    let pending = ctx
+        .pending_proposals
+        .lock()
+        .unwrap()
+        .remove(&accept.grant_operation_id);
+    let Some(pending) = pending else {
+        anyhow::bail!(
+            "no pending proposal found for grant_operation_id {}",
+            accept.grant_operation_id
+        );
+    };
+
+    let transfer_id = create_outbound_session(
+        ctx.sessions.as_ref(),
+        &pending.proposal,
+        &accept,
+        ctx.own_node_id,
+        consumer,
+        pending.spool_path,
+    )
+    .await
+    .map_err(|e| anyhow::anyhow!("create_outbound_session failed: {e}"))?;
+
+    let transport = ctx.transport.clone();
+    let sessions = ctx.sessions.clone();
+    tokio::spawn(async move {
+        let engine = StreamingTransfer::new(transport, sessions);
+        if let Err(e) = engine.send(transfer_id).await {
+            tracing::error!(error = %e, %transfer_id, "outbound transfer failed");
+        }
+    });
+    Ok(())
+}
+
+/// Custodian side: the Consumer's signed receipt for a completed transfer. Verify it against
+/// the Consumer's ledger-registered org public key, then commit `TransferCompleted`.
+async fn handle_transfer_receipt(
+    ctx: &DispatchContext,
+    from: NodeId,
+    operation_id: OperationId,
+    payload: &[u8],
+) -> anyhow::Result<()> {
+    let receipt = TransferReceipt::decode(&mut &payload[..])
+        .map_err(|e| anyhow::anyhow!("failed to decode TransferReceipt: {e}"))?;
+
+    let consumer_public_key = ctx
+        .ledger
+        .organization_public_key(receipt.consumer_org_id)
+        .await
+        .map_err(|e| anyhow::anyhow!("organization_public_key lookup failed: {e}"))?
+        .ok_or_else(|| {
+            anyhow::anyhow!(
+                "no registered public key for org {} -- cannot verify receipt",
+                receipt.consumer_org_id
+            )
+        })?;
+
+    // No GrantStorePort exists yet (the same documented gap `medmesh-api::admin::post_grants`
+    // already has) -- every grant is assumed to have reached GRANTED before its receipt can
+    // arrive, matching that existing assumption rather than inventing a new one here.
+    let (_next_state, _outcome) = medmesh_application::handle_transfer_receipt(
+        ctx.ledger.as_ref(),
+        ctx.outbox.as_ref(),
+        CustodianAccessState::Granted,
+        operation_id,
+        ctx.own_org_id,
+        &consumer_public_key,
+        &receipt,
+    )
+    .await
+    .map_err(|e| anyhow::anyhow!("handle_transfer_receipt failed: {e}"))?;
+
+    tracing::info!(
+        %from,
+        grant_operation_id = %receipt.grant_operation_id,
+        "transfer completed and verified"
+    );
+    Ok(())
+}

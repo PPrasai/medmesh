@@ -2967,6 +2967,7 @@ dependencies = [
  "medmesh-storage",
  "medmesh-transfer",
  "medmesh-transport",
+ "parity-scale-codec",
  "reqwest",
  "serde_json",
  "sqlx",

@@ -13,7 +13,7 @@ use medmesh_core::{
 use medmesh_ports::{
     AccessRequestRow, AccessRequestStoreError, AccessRequestStorePort, LedgerPort, OutboxPort,
 };
-use medmesh_protocol::{decode_hex_signature, verify_ed25519, SignatureError, TransferReceipt};
+use medmesh_protocol::{decode_hex, verify_ed25519, SignatureError, TransferReceipt};
 use parity_scale_codec::Decode;
 
 use crate::pending_ledger::SubmitOutcome;
@@ -77,7 +77,7 @@ pub async fn handle_transfer_receipt(
     consumer_public_key: &[u8],
     receipt: &TransferReceipt,
 ) -> Result<(CustodianAccessState, SubmitOutcome), TransferWorkflowError> {
-    let signature_bytes = decode_hex_signature(&receipt.consumer_receipt_signature)?;
+    let signature_bytes = decode_hex(&receipt.consumer_receipt_signature)?;
     let valid = verify_ed25519(
         consumer_public_key,
         &receipt.signable_bytes(),
