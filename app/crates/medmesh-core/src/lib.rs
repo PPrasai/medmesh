@@ -21,8 +21,8 @@ pub use ids::{
     TransferId, WorkflowId,
 };
 pub use state::{
-    ConnectionState, GrantStatus, InboundShareStatus, NodeMode, PendingOperationStatus,
-    TransferDirection, TransferStatus, TrustStatus, WorkflowStatus,
+    AccessRequestStatus, ConnectionState, GrantStatus, InboundShareStatus, NodeMode,
+    PendingOperationStatus, TransferDirection, TransferStatus, TrustStatus, WorkflowStatus,
 };
 pub use vocabulary::{Command, LedgerWriter, LocalAuditEvent, OnLedgerEvent};
 
@@ -87,6 +87,10 @@ mod tests {
         assert_eq!(
             as_str_set(InboundShareStatus::ALL, InboundShareStatus::as_str),
             set(&["PENDING_ACCEPT", "ACCEPTED", "REJECTED", "EXPIRED"])
+        );
+        assert_eq!(
+            as_str_set(AccessRequestStatus::ALL, AccessRequestStatus::as_str),
+            set(&["PENDING", "APPROVED", "DENIED", "EXPIRED"])
         );
     }
 

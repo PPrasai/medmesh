@@ -1,6 +1,7 @@
 //! Async trait definitions — the hexagon's ports (04_architecture.md §4). `core` types in/out
 //! only; `medmesh-application` depends on these traits, adapters implement them.
 
+mod access_request;
 mod idempotency;
 mod inbound_share;
 mod ledger;
@@ -16,6 +17,7 @@ mod transfer_session;
 mod transport;
 mod workflow;
 
+pub use access_request::{AccessRequestRow, AccessRequestStoreError, AccessRequestStorePort};
 pub use idempotency::{IdempotencyError, IdempotencyStorePort};
 pub use inbound_share::{InboundShareRow, InboundShareStoreError, InboundShareStorePort};
 pub use ledger::{LedgerError, LedgerPort};

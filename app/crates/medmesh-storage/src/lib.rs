@@ -2,6 +2,7 @@
 //! each milestone needs them (`peer_cache` landed with M2 T3; `replay_guard`/`idempotency`
 //! with M3 T3; `workflow_store`/`outbox` with M4 T2).
 
+mod access_request;
 mod error;
 mod idempotency;
 mod inbound_share;
@@ -16,6 +17,7 @@ mod workflow_store;
 use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions};
 use sqlx::SqlitePool;
 
+pub use access_request::SqliteAccessRequestStore;
 pub use error::StorageError;
 pub use idempotency::SqliteIdempotencyStore;
 pub use inbound_share::SqliteInboundShareStore;

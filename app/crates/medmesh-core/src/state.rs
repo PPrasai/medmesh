@@ -88,3 +88,13 @@ string_enum!(
         Expired => "EXPIRED",
     }
 );
+
+string_enum!(
+    /// `access_requests.status` (UC-2 request-first visibility, M8 T1).
+    AccessRequestStatus {
+        Pending => "PENDING",
+        Approved => "APPROVED",
+        Denied => "DENIED",
+        Expired => "EXPIRED",
+    }
+);
