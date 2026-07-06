@@ -7,7 +7,12 @@ Milestone order: ADR-0006 (M8 of 8). Combines the original ops-readiness + harde
 
 ## Tasks
 
-### T1 — End-to-end two-node federation (all ★ flows on real wiring)
+### T1 — End-to-end two-node federation (all ★ flows on real wiring) — **DONE**
+- **Status:** all of T1's acceptance criteria are met. Every flow in UC-1..UC-9 and UC-14..UC-18
+  has a passing integration/smoke test through real wiring (real transport, real transfer, real
+  Substrate ledger), per the sub-breakdown sections below. UC-16/UC-17's three-node need was met
+  by bootstrapping a third node in-process within the test itself (`chain_discovery.rs`), not by
+  changing `03_runtime.md`'s docker-compose topology -- none of these tests use docker-compose.
 - **Precondition:** M7 complete.
 - **Change:** stand up the two-node topology (`node-a`, `node-b`) from `03_runtime.md` with real
   transport, real transfer, real (or containerized) Orthanc, and the `--dev` Substrate node.
