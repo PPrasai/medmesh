@@ -23,6 +23,10 @@ fn storage_err(e: sqlx::Error) -> TransferSessionStoreError {
     TransferSessionStoreError::Storage(e.to_string())
 }
 
+const SELECT_COLUMNS: &str = "transfer_id, federation_study_id, grant_id, from_peer, to_peer,
+     direction, status, negotiated_chunk_size, bytes_transferred, total_bytes, integrity_hash,
+     spool_path, retry_count";
+
 #[async_trait]
 impl TransferSessionStorePort for SqliteTransferSessionStore {
     async fn create(&self, session: TransferSessionRow) -> Result<(), TransferSessionStoreError> {
@@ -81,12 +85,9 @@ impl TransferSessionStorePort for SqliteTransferSessionStore {
         &self,
         transfer_id: TransferId,
     ) -> Result<Option<TransferSessionRow>, TransferSessionStoreError> {
-        let row = sqlx::query(
-            "SELECT transfer_id, federation_study_id, grant_id, from_peer, to_peer, direction,
-                    status, negotiated_chunk_size, bytes_transferred, total_bytes,
-                    integrity_hash, spool_path, retry_count
-             FROM transfer_sessions WHERE transfer_id = ?",
-        )
+        let row = sqlx::query(&format!(
+            "SELECT {SELECT_COLUMNS} FROM transfer_sessions WHERE transfer_id = ?"
+        ))
         .bind(transfer_id.as_uuid().to_string())
         .fetch_optional(&self.pool)
         .await
@@ -96,15 +97,21 @@ impl TransferSessionStorePort for SqliteTransferSessionStore {
     }
 
     async fn list_in_progress(&self) -> Result<Vec<TransferSessionRow>, TransferSessionStoreError> {
-        let rows = sqlx::query(
-            "SELECT transfer_id, federation_study_id, grant_id, from_peer, to_peer, direction,
-                    status, negotiated_chunk_size, bytes_transferred, total_bytes,
-                    integrity_hash, spool_path, retry_count
-             FROM transfer_sessions WHERE status IN ('PENDING', 'IN_PROGRESS')",
-        )
+        let rows = sqlx::query(&format!(
+            "SELECT {SELECT_COLUMNS} FROM transfer_sessions WHERE status IN ('PENDING', 'IN_PROGRESS')"
+        ))
         .fetch_all(&self.pool)
         .await
         .map_err(storage_err)?;
+
+        rows.into_iter().map(row_to_session).collect()
+    }
+
+    async fn list_all(&self) -> Result<Vec<TransferSessionRow>, TransferSessionStoreError> {
+        let rows = sqlx::query(&format!("SELECT {SELECT_COLUMNS} FROM transfer_sessions"))
+            .fetch_all(&self.pool)
+            .await
+            .map_err(storage_err)?;
 
         rows.into_iter().map(row_to_session).collect()
     }

@@ -15,8 +15,8 @@ use medmesh_core::{
     PatientMergedPayload,
 };
 use medmesh_ports::{
-    AccessRequestRow, AccessRequestStorePort, GrantPushPort, GrantRow, GrantStorePort,
-    IdempotencyStorePort, InboundShareStorePort, LedgerPort, OutboxPort, PacsPort,
+    AccessRequestRow, AccessRequestStorePort, AuditLogPort, AuditLogRow, GrantPushPort, GrantRow,
+    GrantStorePort, IdempotencyStorePort, InboundShareStorePort, LedgerPort, OutboxPort, PacsPort,
     PatientAliasStorePort, PatientRepositoryPort, PatientRow, PeerCachePort, PendingInboundMerge,
     PendingInboundMerges, PendingOutboundMerges, ReplayGuardPort, StudyStorePort, TransferPort,
     TransferSessionStorePort, TransportEvent, TransportPort,
@@ -115,6 +115,12 @@ pub struct DispatchContext {
     pub chunk_max: u32,
     pub spool_dir: String,
     pending_proposals: PendingProposals,
+    /// Append-only local audit trail (M8 T2) -- records the fixed `LocalAuditEvent` vocabulary
+    /// (`TransferStarted`/`TransferFailed` here; `ConnectionEstablished`/`ConnectionLost` are
+    /// recorded by `bootstrap`'s own transport-event subscriber, not the dispatch coordinator)
+    /// plus the UC-18 emergency auto-release post-hoc review record ADR-0054 deferred to this
+    /// task.
+    pub audit_log: Arc<dyn AuditLogPort>,
 }
 
 impl DispatchContext {
@@ -152,6 +158,7 @@ impl DispatchContext {
         chunk_max: u32,
         spool_dir: String,
         pending_proposals: PendingProposals,
+        audit_log: Arc<dyn AuditLogPort>,
     ) -> Self {
         Self {
             db,
@@ -182,6 +189,7 @@ impl DispatchContext {
             chunk_max,
             spool_dir,
             pending_proposals,
+            audit_log,
         }
     }
 }
@@ -460,6 +468,7 @@ async fn auto_release_emergency_grant(
         tracing::error!(error = %e, "emergency auto-release: failed to persist local grant record");
         return;
     }
+    metrics::gauge!("grants_active").increment(1.0);
 
     tracing::warn!(
         federation_study_id = %federation_study_id.as_uuid(),
@@ -467,6 +476,19 @@ async fn auto_release_emergency_grant(
         %consumer_node_id,
         "emergency access auto-released (break-glass, ADR-0028/UC-18) -- pending post-hoc review"
     );
+
+    // The mandatory post-hoc review record ADR-0054 deferred until `AuditPort` existed (M8 T2,
+    // now landed): mirrors the just-committed `AccessGranted` with the ADR-0042 `system:`
+    // attribution convention, so an auditor can find every break-glass release in `GET /audit`
+    // without depending solely on the `tracing::warn!` above.
+    record_audit(
+        ctx.audit_log.as_ref(),
+        medmesh_core::OnLedgerEvent::AccessGranted.as_str(),
+        format!("remote:{}", request.counterparty_org_id),
+        Some(federation_study_id),
+        Some("system:emergency-auto-release".to_string()),
+    )
+    .await;
 
     if let Err(e) = ctx
         .grant_push
@@ -485,6 +507,33 @@ fn sha256_hex(s: &str) -> String {
     let mut hasher = Sha256::new();
     hasher.update(s.as_bytes());
     format!("{:x}", hasher.finalize())
+}
+
+/// Best-effort local audit write (M8 T2): logs and swallows a storage failure rather than
+/// failing the transfer/connection event it's attached to -- the audit trail is a record of
+/// what happened, not a gate on whether it's allowed to happen.
+async fn record_audit(
+    audit_log: &dyn AuditLogPort,
+    event_type: &str,
+    actor: String,
+    federation_study_id: Option<FederationStudyId>,
+    acting_user: Option<String>,
+) {
+    if let Err(e) = audit_log
+        .record(AuditLogRow {
+            event_id: OperationId::new_v4(),
+            event_type: event_type.to_string(),
+            actor,
+            federation_study_id,
+            timestamp: chrono::Utc::now().to_rfc3339(),
+            metadata_hash: None,
+            ledger_reference: None,
+            acting_user,
+        })
+        .await
+    {
+        tracing::error!(error = %e, event_type, "failed to record local audit entry");
+    }
 }
 
 /// Consumer side: a Custodian just proposed a transfer. Negotiate it, persist the inbound
@@ -537,6 +586,16 @@ async fn handle_transfer_session_proposal(
     .await
     .map_err(|e| anyhow::anyhow!("accept_proposal failed: {e}"))?;
 
+    record_audit(
+        ctx.audit_log.as_ref(),
+        medmesh_core::LocalAuditEvent::TransferStarted.as_str(),
+        format!("remote:{custodian_org}"),
+        Some(proposal.federation_study_id),
+        Some("system:transfer-engine".to_string()),
+    )
+    .await;
+    metrics::counter!("transfers_total", "status" => "started").increment(1);
+
     let ctx_owned = ctx.clone();
     let proposal_owned = proposal.clone();
     tokio::spawn(async move {
@@ -569,15 +628,36 @@ async fn handle_transfer_session_proposal(
                             send_transfer_receipt(&ctx_owned, custodian, &proposal_owned).await
                         {
                             tracing::error!(error = %e, %transfer_id, "failed to send TransferReceipt");
+                        } else {
+                            metrics::counter!("transfers_total", "status" => "completed")
+                                .increment(1);
                         }
                     }
                     Err(e) => {
                         tracing::error!(error = %e, %transfer_id, "failed to import the received study into local PACS (UC-6)");
+                        record_audit(
+                            ctx_owned.audit_log.as_ref(),
+                            medmesh_core::LocalAuditEvent::TransferFailed.as_str(),
+                            format!("remote:{custodian_org}"),
+                            Some(proposal_owned.federation_study_id),
+                            Some("system:transfer-engine".to_string()),
+                        )
+                        .await;
+                        metrics::counter!("transfers_total", "status" => "failed").increment(1);
                     }
                 }
             }
             Err(e) => {
                 tracing::error!(error = %e, %transfer_id, "inbound transfer failed (UC-6)");
+                record_audit(
+                    ctx_owned.audit_log.as_ref(),
+                    medmesh_core::LocalAuditEvent::TransferFailed.as_str(),
+                    format!("remote:{custodian_org}"),
+                    Some(proposal_owned.federation_study_id),
+                    Some("system:transfer-engine".to_string()),
+                )
+                .await;
+                metrics::counter!("transfers_total", "status" => "failed").increment(1);
             }
         }
     });

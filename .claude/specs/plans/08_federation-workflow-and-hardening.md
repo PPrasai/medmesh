@@ -438,7 +438,7 @@ shipped behavior and ADR-0025 unresolved.
   confirming it's genuinely environmental/random, not specific to any one test's code; passes
   cleanly alone).
 
-### T2 — Operational readiness: health, metrics, audit, diagnostics
+### T2 — Operational readiness: health, metrics, audit, diagnostics — **DONE**
 - **Precondition:** T1.
 - **Change:** complete `medmesh-api` read endpoints (`/transfers`, `/audit`, `/organizations`,
   `/health` with real mode + peer/orthanc/ledger status) per `openapi/admin_api.yaml`; expose
@@ -446,6 +446,41 @@ shipped behavior and ADR-0025 unresolved.
 - **Acceptance:** OpenAPI-conformance test for every endpoint (auth required on mutating paths,
   200 shapes match schemas); `/health` reflects real dependency status when a dep is toggled.
 - **Risk / notes:** audit endpoint must expose no PHI — assert on the response shape.
+- **Status:** all read endpoints wired (`GET /studies`, `/transfers`, `/audit`, `/organizations`)
+  with new `StudyStorePort::list_all`/`TransferSessionStorePort::list_all`/`OrganizationsPort`/
+  `AuditLogPort` + Sqlite adapters, all auth-gated and asserted against real HTTP requests in
+  `admin_api.rs`. Fixed a real contract gap found while wiring `GET /studies`: `Study.
+  federation_patient_id` is now `nullable: true` (a Consumer's placeholder managed-copy row has
+  none yet) and `StudyRow` gained a real `created_at` field (previously only fabricated at
+  `POST /studies` response time, never persisted for a later listing) -- human-approved before
+  implementing. The Health Monitor now really polls `PacsPort::discover` on a fixed interval
+  (`spawn_orthanc_health_monitor`, mirroring the existing ledger reconciler) so `orthanc_up` is a
+  live flag, not a hardcoded `false`; proven both ways (`health_endpoint.rs`'s mock-backend "up"
+  case, `orthanc_outage.rs`'s real-`OrthancPacs`-pointed-at-an-unreachable-port "down" case,
+  mirroring `ledger_outage.rs`'s existing convention). `GET /audit` is backed by a real
+  `SqliteAuditLogStore`, wired at the fixed `LocalAuditEvent` vocabulary's natural call sites
+  (`TransferStarted`/`TransferFailed` in `dispatch.rs`'s inbound transfer handler,
+  `ConnectionEstablished`/`ConnectionLost` via a second transport-event subscriber in
+  `bootstrap`) plus the UC-18 emergency auto-release post-hoc review record ADR-0054 explicitly
+  deferred to this task (mirrors the just-committed `AccessGranted` with the ADR-0042 `system:`
+  attribution convention) -- all four proven end-to-end against the real dev ledger
+  (`integrity_failure.rs`, `peer_discovery.rs`, `emergency_auto_release.rs`). `TransferProgress`
+  (the fifth vocabulary member) is deliberately NOT wired: no cadence is specified anywhere
+  (per-chunk would bloat `audit_log` for no defined benefit), so this is left as a documented gap
+  rather than a guessed-at interval -- record a decision if/when a real cadence requirement shows
+  up. Metrics: added `metrics`/`metrics-exporter-prometheus` (Prometheus text exposition, no
+  built-in HTTP listener -- served via `medmesh-api`'s own `/metrics` route, human-approved
+  low-impact choice), a process-global recorder installed once in `bootstrap` (gracefully skipped,
+  not fatal, if a second `bootstrap()` in the same process tries to install it twice -- every
+  in-process multi-node test), bound on `observability.metrics_bind_addr` (`BootedNode.
+  metrics_local_addr`, always distinct from the admin API port). Five metrics wired:
+  `peers_connected`/`ledger_up`/`orthanc_up` (gauges, mirroring the existing health pollers),
+  `transfers_total{status}` (counter: started/completed/failed), `studies_registered_total`
+  (counter), `grants_active` (gauge, incremented on both a manual and an emergency-auto-released
+  grant, decremented on revoke) -- proven end-to-end in `metrics_endpoint.rs` (a real `POST
+  /studies` is reflected in `studies_registered_total` read back from `/metrics`, not asserted by
+  inspection). Full gate green (fmt, clippy, unit, integration incl. every live-ledger-gated test,
+  placeholder scan).
 
 ### T3 — Containerization + one-command up + smoke (03_runtime)
 - **Precondition:** T1.

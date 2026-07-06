@@ -10,6 +10,58 @@ ledger spike). These decisions are binding on the specs, contracts, and plans in
 
 ---
 
+## 2026-07-07 — ADR-0059 — M8 T2 metrics: `metrics`/`metrics-exporter-prometheus`, minimal set, own port
+- Context: T2's plan entry calls for "metrics on the separate bound port," but no schema, ADR, or
+  prior art pins the format or which metrics to expose -- `03_runtime.md` only reserves a port
+  (9090/9091) for scraping. A genuinely open design fork with no existing contract.
+- Decision (human-approved, judged low-impact/reversible before implementing): added
+  `metrics`/`metrics-exporter-prometheus` (`default-features = false` -- no built-in HTTP
+  listener; served instead via `medmesh-api`'s own `/metrics` route on `observability.
+  metrics_bind_addr`, never the admin API's port). `PrometheusBuilder::new().install_recorder()`
+  runs once in `medmesh-node::bootstrap`, gracefully skipped (logged, not fatal) if a second
+  `bootstrap()` call in the same process tries to install the process-global recorder twice
+  (every in-process multi-node test keeps `metrics_enabled: false`, so this doesn't fire today,
+  but a same-process double-enable must not crash the second node's boot). Five metrics: gauges
+  `peers_connected`/`ledger_up`/`orthanc_up` (mirroring the existing health pollers exactly),
+  counter `transfers_total{status}` (started/completed/failed, `dispatch.rs`'s inbound transfer
+  handler), counter `studies_registered_total` (`POST /studies`), gauge `grants_active`
+  (incremented on both a manual `POST /grants` and an emergency auto-release, decremented on
+  `POST /grants/{id}/revoke`).
+- Why: this surface is purely additive observability -- it touches no port trait, no business
+  logic, and nothing else in the system depends on its output shape, so the choice is easily
+  revised later without cascading changes. Prometheus text exposition is the de facto standard
+  for anything landing on a "scraped on an internal network" port per `03_runtime.md`.
+- Rules out: a hand-rolled plaintext exposition format (avoids a dependency but is easy to get
+  subtly wrong and gives up client-library correctness for no real benefit); deferring metrics
+  entirely (the plan's own T2 acceptance names it explicitly).
+- Status: accepted
+
+---
+
+## 2026-07-07 — ADR-0058 — `Study.federation_patient_id` nullable + `StudyRow` gains a real `created_at` (found while wiring `GET /studies`)
+- Context: implementing M8 T2's `GET /studies`, found `openapi/admin_api.yaml`'s `Study` schema
+  declared `federation_patient_id` and `created_at` both required-and-non-null, but
+  `db_schema.sql`'s `studies` table already documents `federation_patient_id` as nullable ("NULL
+  until minted/matched" -- true for a Consumer's placeholder managed-copy row seeded by
+  `seed_placeholder_study` before its transfer completes), and `StudyRow` (the port struct)
+  never carried `created_at` at all -- `POST /studies`'s own response fabricated a fresh
+  `now_rfc3339()` at request time, which is correct there but wrong for a later listing (every
+  row would report the same fake "now").
+- Decision (human-approved before implementing): `Study.federation_patient_id` is now `nullable:
+  true` in the OpenAPI schema; `StudyRow` gained a real `created_at: String` field, set by the
+  caller at creation time (same "caller computes the timestamp, storage layer never generates
+  its own" convention `GrantRow::granted_at` already established) and read back verbatim by
+  `list_all`.
+- Why: fabricating a nil UUID or a fake timestamp to satisfy an over-strict schema would be
+  actively misleading data, not a workaround -- the honest fix is correcting the contract to
+  match what the DB schema already knew was true.
+- Rules out: filtering placeholder rows out of `GET /studies` entirely (would hide real,
+  in-progress Consumer state from an operator who wants visibility) instead of fixing the
+  contract.
+- Status: accepted
+
+---
+
 ## 2026-07-07 — ADR-0057 — UC-16 chain discovery: client-side `Studies` map scan, no pallet change
 - Context: ADR-0026 requires a Consumer to "query the ledger for every custodian that has
   registered a study under [an FPID]," but the pallet's `Studies` storage map

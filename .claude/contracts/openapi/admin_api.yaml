@@ -299,7 +299,7 @@ components:
       required: [federation_study_id, federation_patient_id, local_pacs_reference, custodian_org_id, source_pacs, created_at]
       properties:
         federation_study_id: { type: string, format: uuid }
-        federation_patient_id: { type: string, format: uuid, description: "Opaque FPID (ADR-0023); minted if not supplied on input." }
+        federation_patient_id: { type: string, format: uuid, nullable: true, description: "Opaque FPID (ADR-0023); minted if not supplied on input. Null for a Consumer's placeholder managed-copy row seeded before its transfer completes (M8 T1 task e)." }
         local_pacs_reference: { type: string }
         custodian_org_id: { type: string, format: uuid }
         modality: { type: string }

@@ -32,6 +32,8 @@ ed25519-dalek.workspace = true
 parity-scale-codec.workspace = true
 chrono.workspace = true
 sha2.workspace = true
+metrics.workspace = true
+metrics-exporter-prometheus.workspace = true
 
 [dev-dependencies]
 serde_json.workspace = true

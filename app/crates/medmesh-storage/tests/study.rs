@@ -51,6 +51,7 @@ async fn created_study_round_trips_and_an_unknown_study_is_none() {
             source_pacs: "orthanc-a".to_string(),
             federation_patient_id: Some(patient_id),
             tombstoned: false,
+            created_at: "2026-07-01T00:00:00Z".to_string(),
         })
         .await
         .expect("create succeeds");
@@ -69,6 +70,16 @@ async fn created_study_round_trips_and_an_unknown_study_is_none() {
 
     let unknown = store.get(FederationStudyId::new_v4()).await.unwrap();
     assert!(unknown.is_none());
+
+    // list_all (M8 T2, GET /studies) surfaces the same row with its real created_at, not a
+    // fabricated one.
+    let all = store.list_all().await.expect("list_all succeeds");
+    let listed = all
+        .iter()
+        .find(|s| s.federation_study_id == study_id)
+        .expect("study present in list_all");
+    assert_eq!(listed.created_at, "2026-07-01T00:00:00Z");
+    assert_eq!(listed.federation_patient_id, Some(patient_id));
 
     pool.close().await;
     let _ = std::fs::remove_file(&path);
@@ -93,6 +104,7 @@ async fn tombstone_marks_the_managed_copy_removed_and_errors_on_unknown_study() 
             source_pacs: "orthanc-a".to_string(),
             federation_patient_id: None,
             tombstoned: false,
+            created_at: "2026-07-01T00:00:00Z".to_string(),
         })
         .await
         .expect("create succeeds");
@@ -132,6 +144,7 @@ async fn set_local_pacs_reference_updates_exactly_one_row_and_errors_on_unknown_
             source_pacs: "unknown-remote-pacs".to_string(),
             federation_patient_id: None,
             tombstoned: false,
+            created_at: "2026-07-01T00:00:00Z".to_string(),
         })
         .await
         .expect("create succeeds");

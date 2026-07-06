@@ -49,4 +49,7 @@ pub trait TransferSessionStorePort: Send + Sync {
     /// Every session not yet in a terminal state -- what a restart must resume or garbage-
     /// collect (UC-8).
     async fn list_in_progress(&self) -> Result<Vec<TransferSessionRow>, TransferSessionStoreError>;
+
+    /// Every transfer session regardless of status (M8 T2, `GET /transfers`).
+    async fn list_all(&self) -> Result<Vec<TransferSessionRow>, TransferSessionStoreError>;
 }

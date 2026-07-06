@@ -2,6 +2,7 @@
 //! only; `medmesh-application` depends on these traits, adapters implement them.
 
 mod access_request;
+mod audit;
 mod grant;
 mod grant_push;
 mod idempotency;
@@ -11,6 +12,7 @@ mod ledger_sync;
 mod membership;
 mod merge_request;
 pub mod mocks;
+mod organization;
 mod outbox;
 mod pacs;
 mod patient;
@@ -24,6 +26,7 @@ mod transport;
 mod workflow;
 
 pub use access_request::{AccessRequestRow, AccessRequestStoreError, AccessRequestStorePort};
+pub use audit::{AuditLogPort, AuditLogRow, AuditLogStoreError};
 pub use grant::{GrantRow, GrantStoreError, GrantStorePort};
 pub use grant_push::{GrantPushError, GrantPushPort};
 pub use idempotency::{IdempotencyError, IdempotencyStorePort};
@@ -34,6 +37,7 @@ pub use membership::MembershipPort;
 pub use merge_request::{
     PendingInboundMerge, PendingInboundMerges, PendingOutboundMerge, PendingOutboundMerges,
 };
+pub use organization::{OrganizationRow, OrganizationStoreError, OrganizationsPort};
 pub use outbox::{OutboxError, OutboxPort, PendingOperation};
 pub use pacs::{PacsError, PacsPort, PacsStudyMetadata};
 pub use patient::{PatientRepositoryPort, PatientRow, PatientStoreError};

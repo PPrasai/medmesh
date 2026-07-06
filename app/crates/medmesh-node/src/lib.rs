@@ -41,6 +41,10 @@ const LEDGER_POLL_INTERVAL: Duration = Duration::from_secs(5);
 /// (`sharing.push_accept_ttl_ms`) elapsed with no operator decision (ADR-0025, UC-14 task l).
 const TTL_SWEEP_INTERVAL: Duration = Duration::from_secs(30);
 
+/// How often the Health Monitor (M8 T2) polls Orthanc's reachability and publishes the result
+/// to `/health`.
+const ORTHANC_POLL_INTERVAL: Duration = Duration::from_secs(5);
+
 /// A fully booted node: the open storage pool, the node's libp2p identity + actual bound
 /// listen addresses (so another node's config can bootstrap from this one), and the running
 /// admin API server.
@@ -60,6 +64,10 @@ pub struct BootedNode {
     /// The configured `PacsPort` backend -- lets an integration test that knows it's running
     /// against `pacs.backend_type: "mock"` downcast via `PacsPort::as_any` to seed a study.
     pub pacs: Arc<dyn PacsPort>,
+    /// The real bound address of `/metrics` (M8 T2) -- `None` when `observability.
+    /// metrics_enabled` is off, or when this process already installed a Prometheus recorder
+    /// for an earlier `bootstrap()` call (every in-process multi-node test).
+    pub metrics_local_addr: Option<std::net::SocketAddr>,
     server_task: JoinHandle<Result<(), std::io::Error>>,
 }
 
@@ -81,6 +89,24 @@ impl BootedNode {
 /// stay reported down.
 pub async fn bootstrap(config: &RawConfig) -> anyhow::Result<BootedNode> {
     init_logging(&config.observability);
+
+    // M8 T2: installs the process-global Prometheus recorder so every `metrics::counter!`/
+    // `gauge!` call site below actually records (a no-op otherwise). Only ever attempted once
+    // per process -- a second `bootstrap()` call in the same process (every in-process
+    // multi-node test) would get `AlreadySetRecorder`; logged and treated as "no metrics for
+    // this node" rather than failing the whole boot, since metrics are observability, not a
+    // correctness dependency.
+    let metrics_handle = if config.observability.metrics_enabled {
+        match metrics_exporter_prometheus::PrometheusBuilder::new().install_recorder() {
+            Ok(handle) => Some(handle),
+            Err(e) => {
+                tracing::warn!(error = %e, "failed to install the Prometheus recorder (already installed by another node in this process?) -- /metrics will not be served for this node");
+                None
+            }
+        }
+    } else {
+        None
+    };
 
     let db = medmesh_storage::init_db(&config.storage.sqlite_path)
         .await
@@ -145,6 +171,10 @@ pub async fn bootstrap(config: &RawConfig) -> anyhow::Result<BootedNode> {
     let peer_cache: Arc<dyn medmesh_ports::PeerCachePort> =
         Arc::new(medmesh_storage::SqlitePeerCache::new(db.clone()));
     let dispatch_peer_cache = peer_cache.clone();
+    let audit_log: Arc<dyn medmesh_ports::AuditLogPort> =
+        Arc::new(medmesh_storage::SqliteAuditLogStore::new(db.clone()));
+    let organizations: Arc<dyn medmesh_ports::OrganizationsPort> =
+        Arc::new(medmesh_storage::SqliteOrganizationsStore::new(db.clone()));
     let (events_tx, _) = broadcast::channel::<TransportEvent>(64);
     let force_disconnect = Arc::new(Notify::new());
     let peers = Arc::new(AtomicU32::new(0));
@@ -156,6 +186,7 @@ pub async fn bootstrap(config: &RawConfig) -> anyhow::Result<BootedNode> {
     ));
 
     spawn_peer_counter(events_tx.subscribe(), peers.clone());
+    spawn_connection_auditor(events_tx.subscribe(), audit_log.clone());
 
     {
         let events_tx = events_tx.clone();
@@ -184,9 +215,10 @@ pub async fn bootstrap(config: &RawConfig) -> anyhow::Result<BootedNode> {
         ledger_up.clone(),
     );
 
+    let orthanc_up = Arc::new(AtomicBool::new(false));
     let health_state = medmesh_api::HealthState {
         peers,
-        orthanc_up: false,
+        orthanc_up: orthanc_up.clone(),
         ledger_up,
     };
 
@@ -220,6 +252,7 @@ pub async fn bootstrap(config: &RawConfig) -> anyhow::Result<BootedNode> {
     let patients: Arc<dyn medmesh_ports::PatientRepositoryPort> =
         Arc::new(medmesh_storage::SqlitePatientRepository::new(db.clone()));
     let pacs = build_pacs_port(config)?;
+    spawn_orthanc_health_monitor(pacs.clone(), orthanc_up);
 
     // Constructed before `DispatchContext` and shared with `GrantPusher` directly (not via a
     // full `DispatchContext`) to avoid a circular dependency: `DispatchContext` now carries a
@@ -250,7 +283,7 @@ pub async fn bootstrap(config: &RawConfig) -> anyhow::Result<BootedNode> {
         replay_guard,
         idempotency_store,
         access_requests.clone(),
-        sessions,
+        sessions.clone(),
         ledger.clone(),
         outbox.clone(),
         studies.clone(),
@@ -272,6 +305,7 @@ pub async fn bootstrap(config: &RawConfig) -> anyhow::Result<BootedNode> {
         config.transport_limits.chunk_size_max_bytes,
         config.transport_limits.spool_directory_path.clone(),
         pending_proposals,
+        audit_log.clone(),
     );
     dispatch::spawn_dispatch_coordinator(dispatch_ctx.clone());
     spawn_ttl_sweep(
@@ -300,6 +334,9 @@ pub async fn bootstrap(config: &RawConfig) -> anyhow::Result<BootedNode> {
         patients,
         pending_inbound_merges,
         pending_outbound_merges,
+        sessions,
+        audit_log,
+        organizations,
     };
 
     let router = medmesh_api::router(health_state, admin_state);
@@ -315,11 +352,36 @@ pub async fn bootstrap(config: &RawConfig) -> anyhow::Result<BootedNode> {
 
     let server_task = tokio::spawn(async move { axum::serve(listener, router).await });
 
+    // M8 T2: `/metrics` is bound on its own listener, never the admin API's (03_runtime.md:
+    // internal-network-only, no operator token). `config.schema.json` already guarantees
+    // `metrics_bind_addr` is `Some` whenever `metrics_enabled` is, so `metrics_handle.is_some()`
+    // is the only gate needed here.
+    let metrics_local_addr = if let Some(handle) = metrics_handle {
+        let metrics_bind_addr = config
+            .observability
+            .metrics_bind_addr
+            .as_ref()
+            .expect("validated: metrics_enabled requires metrics_bind_addr");
+        let metrics_router = medmesh_api::metrics_router(medmesh_api::MetricsState { handle });
+        let metrics_listener = TcpListener::bind(metrics_bind_addr)
+            .await
+            .with_context(|| format!("failed to bind metrics endpoint on {metrics_bind_addr}"))?;
+        let metrics_local_addr = metrics_listener
+            .local_addr()
+            .context("metrics listener has no local address")?;
+        tracing::info!(local_addr = %metrics_local_addr, "medmesh-node metrics endpoint listening");
+        tokio::spawn(async move { axum::serve(metrics_listener, metrics_router).await });
+        Some(metrics_local_addr)
+    } else {
+        None
+    };
+
     Ok(BootedNode {
         db,
         peer_id,
         swarm_listen_addrs,
         local_addr,
+        metrics_local_addr,
         transport,
         dispatch: dispatch_ctx,
         pacs,
@@ -386,6 +448,7 @@ fn spawn_ledger_reconciler(
         loop {
             let available = ledger.is_available().await;
             ledger_up.store(available, Ordering::Relaxed);
+            metrics::gauge!("ledger_up").set(if available { 1.0 } else { 0.0 });
             if available {
                 if let Err(e) = medmesh_application::drain_pending(
                     ledger.as_ref(),
@@ -398,6 +461,22 @@ fn spawn_ledger_reconciler(
                 }
             }
             tokio::time::sleep(LEDGER_POLL_INTERVAL).await;
+        }
+    });
+}
+
+/// M8 T2's Health Monitor: polls `PacsPort::discover` on a fixed interval as a cheap Orthanc
+/// reachability probe (mirrors `spawn_ledger_reconciler`'s pattern for the ledger) and publishes
+/// the result to `/health`. `discover` is read-only and non-PHI, matching the port's own
+/// contract, so this never touches or logs any Orthanc content -- only whether the call
+/// succeeded.
+fn spawn_orthanc_health_monitor(pacs: Arc<dyn PacsPort>, orthanc_up: Arc<AtomicBool>) {
+    tokio::spawn(async move {
+        loop {
+            let available = pacs.discover().await.is_ok();
+            orthanc_up.store(available, Ordering::Relaxed);
+            metrics::gauge!("orthanc_up").set(if available { 1.0 } else { 0.0 });
+            tokio::time::sleep(ORTHANC_POLL_INTERVAL).await;
         }
     });
 }
@@ -462,6 +541,9 @@ fn spawn_ttl_sweep(
 fn spawn_peer_counter(mut events: broadcast::Receiver<TransportEvent>, peers: Arc<AtomicU32>) {
     tokio::spawn(async move {
         let mut connected: HashSet<NodeId> = HashSet::new();
+        // Emitted once up front so the gauge reads 0 from boot rather than being entirely
+        // absent from `/metrics` until the first peer event ever fires.
+        metrics::gauge!("peers_connected").set(0.0);
         loop {
             match events.recv().await {
                 Ok(TransportEvent::PeerConnected(id)) => {
@@ -475,6 +557,51 @@ fn spawn_peer_counter(mut events: broadcast::Receiver<TransportEvent>, peers: Ar
                 Err(broadcast::error::RecvError::Closed) => break,
             }
             peers.store(connected.len() as u32, Ordering::Relaxed);
+            metrics::gauge!("peers_connected").set(connected.len() as f64);
+        }
+    });
+}
+
+/// M8 T2: mirrors `spawn_peer_counter`'s subscription to record the fixed `ConnectionEstablished`/
+/// `ConnectionLost` local audit events (`05_protocol_and_ledger.md` §1, ADR-0010). A second,
+/// independent subscriber on the same broadcast channel -- `broadcast::Sender` supports any
+/// number of receivers, and this one failing (e.g. a lagged receiver skipping events) must never
+/// affect the peer-count tracker or dispatch coordinator's own subscriptions.
+fn spawn_connection_auditor(
+    mut events: broadcast::Receiver<TransportEvent>,
+    audit_log: Arc<dyn medmesh_ports::AuditLogPort>,
+) {
+    tokio::spawn(async move {
+        loop {
+            let (event_type, node_id) = match events.recv().await {
+                Ok(TransportEvent::PeerConnected(id)) => (
+                    medmesh_core::LocalAuditEvent::ConnectionEstablished.as_str(),
+                    id,
+                ),
+                Ok(TransportEvent::PeerDisconnected(id)) => {
+                    (medmesh_core::LocalAuditEvent::ConnectionLost.as_str(), id)
+                }
+                Ok(TransportEvent::Inbound { .. }) | Ok(TransportEvent::InboundChunk { .. }) => {
+                    continue;
+                }
+                Err(broadcast::error::RecvError::Lagged(_)) => continue,
+                Err(broadcast::error::RecvError::Closed) => break,
+            };
+            if let Err(e) = audit_log
+                .record(medmesh_ports::AuditLogRow {
+                    event_id: OperationId::new_v4(),
+                    event_type: event_type.to_string(),
+                    actor: format!("remote:{node_id}"),
+                    federation_study_id: None,
+                    timestamp: chrono::Utc::now().to_rfc3339(),
+                    metadata_hash: None,
+                    ledger_reference: None,
+                    acting_user: Some("system:transport".to_string()),
+                })
+                .await
+            {
+                tracing::error!(error = %e, event_type, "failed to record local audit entry");
+            }
         }
     });
 }

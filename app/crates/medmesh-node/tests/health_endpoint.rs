@@ -1,6 +1,8 @@
 //! T6 acceptance: boot the node with a temp config + DB, `GET /health` returns 200 with a
 //! valid `Health` body. Proves the real config -> storage -> admin API seam (CLAUDE.md §3a),
 //! not just units — an actual HTTP request over a real TCP socket, not an in-process call.
+//! `orthanc` reports "up" here because M8 T2's Health Monitor really polls `PacsPort::discover`
+//! (mock backend, always reachable) rather than a hardcoded `false`.
 
 use serde_json::{json, Value};
 
@@ -111,7 +113,7 @@ async fn health_endpoint_returns_200_with_valid_body() {
 
     let body: Value = response.json().await.expect("Health body should be JSON");
     assert_eq!(body["mode"], "LOCAL_ONLY");
-    assert_eq!(body["orthanc"], "down");
+    assert_eq!(body["orthanc"], "up");
     assert_eq!(body["ledger"], "down");
     assert_eq!(body["peers"], 0);
 

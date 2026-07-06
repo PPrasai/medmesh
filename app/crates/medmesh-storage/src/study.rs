@@ -42,16 +42,16 @@ fn row_to_study(row: sqlx::sqlite::SqliteRow) -> Result<StudyRow, StudyStoreErro
             .map(|s| parse_uuid(&s).map(FederationPatientId::from))
             .transpose()?,
         tombstoned: tombstoned != 0,
+        created_at: row.try_get("created_at").map_err(storage_err)?,
     })
 }
 
 const SELECT_COLUMNS: &str = "federation_study_id, local_pacs_reference, custodian_org_id,
-     modality, source_pacs, federation_patient_id, tombstoned";
+     modality, source_pacs, federation_patient_id, tombstoned, created_at";
 
 #[async_trait]
 impl StudyStorePort for SqliteStudyStore {
     async fn create(&self, row: StudyRow) -> Result<(), StudyStoreError> {
-        let now = chrono::Utc::now().to_rfc3339();
         sqlx::query(
             "INSERT INTO studies
                 (federation_study_id, local_pacs_reference, custodian_org_id, modality,
@@ -64,7 +64,7 @@ impl StudyStorePort for SqliteStudyStore {
         .bind(&row.modality)
         .bind(&row.source_pacs)
         .bind(row.federation_patient_id.map(|id| id.as_uuid().to_string()))
-        .bind(&now)
+        .bind(&row.created_at)
         .execute(&self.pool)
         .await
         .map_err(storage_err)?;
@@ -120,5 +120,14 @@ impl StudyStorePort for SqliteStudyStore {
             return Err(StudyStoreError::NotFound(federation_study_id));
         }
         Ok(())
+    }
+
+    async fn list_all(&self) -> Result<Vec<StudyRow>, StudyStoreError> {
+        let rows = sqlx::query(&format!("SELECT {SELECT_COLUMNS} FROM studies"))
+            .fetch_all(&self.pool)
+            .await
+            .map_err(storage_err)?;
+
+        rows.into_iter().map(row_to_study).collect()
     }
 }

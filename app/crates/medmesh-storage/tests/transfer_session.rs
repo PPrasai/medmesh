@@ -149,11 +149,19 @@ async fn progress_updates_pin_the_exact_state_transition_sequence() {
     assert_eq!(completed.bytes_transferred, 200_000);
     assert_eq!(completed.status, TransferStatus::Completed);
 
-    // A terminal session no longer appears in the in-progress set.
+    // A terminal session no longer appears in the in-progress set...
     let in_progress_after = store.list_in_progress().await.expect("list succeeds");
     assert!(!in_progress_after
         .iter()
         .any(|s| s.transfer_id == transfer_id));
+    // ...but list_all (M8 T2, GET /transfers) still shows it, terminal state and all.
+    let all = store.list_all().await.expect("list_all succeeds");
+    let listed = all
+        .iter()
+        .find(|s| s.transfer_id == transfer_id)
+        .expect("session present in list_all");
+    assert_eq!(listed.status, TransferStatus::Completed);
+    assert_eq!(listed.bytes_transferred, 200_000);
 
     pool.close().await;
     let _ = std::fs::remove_file(&path);

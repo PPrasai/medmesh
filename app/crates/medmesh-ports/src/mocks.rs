@@ -361,6 +361,10 @@ impl TransferSessionStorePort for MockTransferSessionStore {
             .cloned()
             .collect())
     }
+
+    async fn list_all(&self) -> Result<Vec<TransferSessionRow>, TransferSessionStoreError> {
+        Ok(self.sessions.lock().unwrap().values().cloned().collect())
+    }
 }
 
 /// An in-memory `TransportPort` for a single simulated peer: whatever is `send`/`send_chunk`ed

@@ -3,12 +3,14 @@
 //! with M3 T3; `workflow_store`/`outbox` with M4 T2).
 
 mod access_request;
+mod audit;
 mod error;
 mod grant;
 mod idempotency;
 mod inbound_share;
 mod ledger_sync;
 mod migrate;
+mod organization;
 mod outbox;
 mod patient;
 mod patient_alias;
@@ -23,11 +25,13 @@ use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions};
 use sqlx::SqlitePool;
 
 pub use access_request::SqliteAccessRequestStore;
+pub use audit::SqliteAuditLogStore;
 pub use error::StorageError;
 pub use grant::SqliteGrantStore;
 pub use idempotency::SqliteIdempotencyStore;
 pub use inbound_share::SqliteInboundShareStore;
 pub use ledger_sync::SqliteLedgerSyncStore;
+pub use organization::SqliteOrganizationsStore;
 pub use outbox::SqliteOutbox;
 pub use patient::SqlitePatientRepository;
 pub use patient_alias::SqlitePatientAliasStore;

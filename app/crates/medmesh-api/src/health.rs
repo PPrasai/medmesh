@@ -12,17 +12,18 @@ use serde::Serialize;
 
 /// The node's current health snapshot. `peers` is a live count (M2 T4: `medmesh-node` updates
 /// it as `medmesh-transport` connects/disconnects peers); `ledger_up` is a live flag
-/// (`medmesh-node`'s UC-9 background poll of `LedgerPort::is_available`); `orthanc_up` stays
-/// down until the PACS adapter lands. `mode` is derived from `peers` only (not `ledger_up`,
-/// per M2's existing contract): `LOCAL_ONLY` with none connected, `READY` with at least one
-/// (`STARTING` never applies once this router is serving requests). Whether the federation
-/// mode should ALSO fold in ledger reachability is `01_use_cases.md` UC-9's still-open
-/// question -- deliberately not decided here, since it would flip every existing peers-only
-/// health assertion.
+/// (`medmesh-node`'s UC-9 background poll of `LedgerPort::is_available`); `orthanc_up` is a
+/// live flag too (M8 T2's Health Monitor background poll of `PacsPort::discover`, mirroring the
+/// ledger poll -- `false` until the first poll completes). `mode` is derived from `peers` only
+/// (not `ledger_up`, per M2's existing contract): `LOCAL_ONLY` with none connected, `READY`
+/// with at least one (`STARTING` never applies once this router is serving requests). Whether
+/// the federation mode should ALSO fold in ledger reachability is `01_use_cases.md` UC-9's
+/// still-open question -- deliberately not decided here, since it would flip every existing
+/// peers-only health assertion.
 #[derive(Debug, Clone)]
 pub struct HealthState {
     pub peers: Arc<AtomicU32>,
-    pub orthanc_up: bool,
+    pub orthanc_up: Arc<AtomicBool>,
     pub ledger_up: Arc<AtomicBool>,
 }
 
@@ -43,7 +44,11 @@ impl From<&HealthState> for HealthResponse {
             } else {
                 NodeMode::LocalOnly
             },
-            orthanc: if state.orthanc_up { "up" } else { "down" },
+            orthanc: if state.orthanc_up.load(Ordering::Relaxed) {
+                "up"
+            } else {
+                "down"
+            },
             ledger: if state.ledger_up.load(Ordering::Relaxed) {
                 "up"
             } else {

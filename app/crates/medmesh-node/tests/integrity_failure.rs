@@ -573,6 +573,28 @@ async fn corrupted_payload_fails_the_session_and_never_completes_on_ledger() {
         "a corrupted transfer must never commit TransferCompleted"
     );
 
+    // M8 T2: the Consumer's local audit trail records both the start and the failure of the
+    // corrupted transfer (ADR-0010's fixed local-event vocabulary), independent of what
+    // committed on-ledger.
+    let audit: Value = http
+        .get(format!("{base_cons}/audit"))
+        .bearer_auth(cons_token)
+        .send()
+        .await
+        .expect("GET /audit")
+        .json()
+        .await
+        .expect("JSON body");
+    let audit = audit.as_array().expect("array response");
+    assert!(
+        audit.iter().any(|e| e["event_type"] == "TransferStarted"),
+        "expected a TransferStarted audit entry, got: {audit:?}"
+    );
+    assert!(
+        audit.iter().any(|e| e["event_type"] == "TransferFailed"),
+        "expected a TransferFailed audit entry, got: {audit:?}"
+    );
+
     collector_handle.abort();
     node_cust.db.close().await;
     node_cons.db.close().await;

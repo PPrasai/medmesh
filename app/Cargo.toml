@@ -71,3 +71,6 @@ filetime = "0.2"
 # is the first consumer.
 subxt = "0.38"
 subxt-signer = { version = "0.38", features = ["sr25519"] }
+# M8 T2: minimal metrics surface on `observability.metrics_bind_addr`, Prometheus text exposition.
+metrics = "0.24"
+metrics-exporter-prometheus = { version = "0.16", default-features = false }

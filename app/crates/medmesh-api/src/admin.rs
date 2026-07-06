@@ -20,11 +20,12 @@ use medmesh_core::{
     MatchType, NodeId, OperationId, OrganizationId, PatientMatchingPayload, TransferDirection,
 };
 use medmesh_ports::{
-    AccessRequestRow, AccessRequestStoreError, AccessRequestStorePort, GrantPushPort, GrantRow,
-    GrantStoreError, GrantStorePort, InboundShareRow, InboundShareStoreError,
-    InboundShareStorePort, LedgerPort, OutboxPort, PatientAliasStorePort, PatientRepositoryPort,
-    PatientRow, PatientStoreError, PendingInboundMerges, PendingOutboundMerge,
-    PendingOutboundMerges, StudyRow, StudyStorePort, TransportPort,
+    AccessRequestRow, AccessRequestStoreError, AccessRequestStorePort, AuditLogPort, GrantPushPort,
+    GrantRow, GrantStoreError, GrantStorePort, InboundShareRow, InboundShareStoreError,
+    InboundShareStorePort, LedgerPort, OrganizationsPort, OutboxPort, PatientAliasStorePort,
+    PatientRepositoryPort, PatientRow, PatientStoreError, PendingInboundMerges,
+    PendingOutboundMerge, PendingOutboundMerges, StudyRow, StudyStorePort,
+    TransferSessionStorePort, TransportPort,
 };
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -83,6 +84,12 @@ pub struct AdminState {
     /// Shared with `medmesh-node`'s dispatch coordinator (UC-17): `RequestMerge`s this node sent
     /// as initiator and is awaiting `AcceptMerge`/`RejectMerge` for.
     pub pending_outbound_merges: PendingOutboundMerges,
+    /// This node's own record of transfer sessions (M8 T2, `GET /transfers`).
+    pub sessions: Arc<dyn TransferSessionStorePort>,
+    /// Append-only local audit trail (M8 T2, `GET /audit`) -- never carries PHI.
+    pub audit_log: Arc<dyn AuditLogPort>,
+    /// Ledger-derived membership cache (M8 T2, `GET /organizations`).
+    pub organizations: Arc<dyn OrganizationsPort>,
 }
 
 /// Acting-user attribution (ADR-0032): the node has no session model of its own, so the caller
@@ -159,7 +166,8 @@ struct RegisterStudyInputDto {
 #[derive(Debug, Serialize)]
 struct StudyDto {
     federation_study_id: Uuid,
-    federation_patient_id: Uuid,
+    /// Null for a Consumer's placeholder managed-copy row seeded before its transfer completes.
+    federation_patient_id: Option<Uuid>,
     local_pacs_reference: String,
     custodian_org_id: Uuid,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -193,6 +201,8 @@ async fn post_studies(
     .await
     .map_err(workflow_err)?;
 
+    let created_at = now_rfc3339();
+
     // Local-only record of what this node just registered -- needed later to resolve
     // federation_study_id back to local_pacs_reference when auto-pushing a grant (M8 T1 task
     // f). Unlike the ledger event, this write has no outage-tolerance story: it's always a
@@ -207,6 +217,7 @@ async fn post_studies(
             source_pacs: input.source_pacs.clone(),
             federation_patient_id: Some(federation_patient_id),
             tombstoned: false,
+            created_at: created_at.clone(),
         })
         .await
         .map_err(|e| {
@@ -217,17 +228,18 @@ async fn post_studies(
                 }),
             )
         })?;
+    metrics::counter!("studies_registered_total").increment(1);
 
     Ok((
         StatusCode::CREATED,
         Json(StudyDto {
             federation_study_id: federation_study_id.as_uuid(),
-            federation_patient_id: federation_patient_id.as_uuid(),
+            federation_patient_id: Some(federation_patient_id.as_uuid()),
             local_pacs_reference: input.local_pacs_reference,
             custodian_org_id: state.own_org_id.as_uuid(),
             modality: input.modality,
             source_pacs: input.source_pacs,
-            created_at: now_rfc3339(),
+            created_at,
         }),
     ))
 }
@@ -355,6 +367,7 @@ async fn post_grants(
                 }),
             )
         })?;
+    metrics::gauge!("grants_active").increment(1.0);
 
     if input.in_response_to.is_some() {
         // Pull (request-first, UC-2): unchanged, best-effort auto-push (confirmed design
@@ -491,6 +504,7 @@ async fn post_revoke(
         .revoke(grant_id)
         .await
         .map_err(grant_store_err)?;
+    metrics::gauge!("grants_active").decrement(1.0);
 
     // Best-effort auto-notify (UC-4, task i, same "ledger event is authoritative, push is
     // best-effort" pattern as task (f)'s grant auto-push): the AccessRevoked event just
@@ -1226,9 +1240,174 @@ async fn post_merge_request_reject(
     Ok((StatusCode::OK, Json(())))
 }
 
+/// Every study this node has a local record of (M8 T2, `GET /studies`) -- metadata only, no PHI
+/// (matches `openapi/admin_api.yaml`'s `Study` schema, same DTO `POST /studies` returns).
+async fn get_studies(
+    State(state): State<AdminState>,
+    headers: HeaderMap,
+) -> Result<(StatusCode, Json<Vec<StudyDto>>), (StatusCode, Json<ErrorDto>)> {
+    check_auth(&headers, &state.admin_token)?;
+
+    let rows = state.studies.list_all().await.map_err(|e| {
+        (
+            StatusCode::BAD_GATEWAY,
+            Json(ErrorDto {
+                error: e.to_string(),
+            }),
+        )
+    })?;
+
+    Ok((
+        StatusCode::OK,
+        Json(
+            rows.into_iter()
+                .map(|row| StudyDto {
+                    federation_study_id: row.federation_study_id.as_uuid(),
+                    federation_patient_id: row.federation_patient_id.map(|id| id.as_uuid()),
+                    local_pacs_reference: row.local_pacs_reference,
+                    custodian_org_id: row.custodian_org_id.as_uuid(),
+                    modality: row.modality,
+                    source_pacs: row.source_pacs,
+                    created_at: row.created_at,
+                })
+                .collect(),
+        ),
+    ))
+}
+
+#[derive(Debug, Serialize)]
+struct TransferDto {
+    transfer_id: Uuid,
+    federation_study_id: Uuid,
+    status: medmesh_core::TransferStatus,
+    bytes_transferred: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    total_bytes: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    integrity_hash: Option<String>,
+}
+
+/// Transfer session status (M8 T2, `GET /transfers`) -- matches `openapi/admin_api.yaml`'s
+/// `Transfer` schema.
+async fn get_transfers(
+    State(state): State<AdminState>,
+    headers: HeaderMap,
+) -> Result<(StatusCode, Json<Vec<TransferDto>>), (StatusCode, Json<ErrorDto>)> {
+    check_auth(&headers, &state.admin_token)?;
+
+    let rows = state.sessions.list_all().await.map_err(|e| {
+        (
+            StatusCode::BAD_GATEWAY,
+            Json(ErrorDto {
+                error: e.to_string(),
+            }),
+        )
+    })?;
+
+    Ok((
+        StatusCode::OK,
+        Json(
+            rows.into_iter()
+                .map(|row| TransferDto {
+                    transfer_id: row.transfer_id.as_uuid(),
+                    federation_study_id: row.federation_study_id.as_uuid(),
+                    status: row.status,
+                    bytes_transferred: row.bytes_transferred,
+                    total_bytes: row.total_bytes,
+                    integrity_hash: row.integrity_hash,
+                })
+                .collect(),
+        ),
+    ))
+}
+
+#[derive(Debug, Serialize)]
+struct AuditEntryDto {
+    event_id: Uuid,
+    event_type: String,
+    actor: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    federation_study_id: Option<Uuid>,
+    timestamp: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    ledger_reference: Option<String>,
+}
+
+/// Local audit history (M8 T2, `GET /audit`) -- never carries PHI: matches
+/// `openapi/admin_api.yaml`'s `AuditEntry` schema exactly (no `acting_user`/`metadata_hash` in
+/// the wire shape, even though the local row carries both).
+async fn get_audit(
+    State(state): State<AdminState>,
+    headers: HeaderMap,
+) -> Result<(StatusCode, Json<Vec<AuditEntryDto>>), (StatusCode, Json<ErrorDto>)> {
+    check_auth(&headers, &state.admin_token)?;
+
+    let rows = state.audit_log.list_all().await.map_err(|e| {
+        (
+            StatusCode::BAD_GATEWAY,
+            Json(ErrorDto {
+                error: e.to_string(),
+            }),
+        )
+    })?;
+
+    Ok((
+        StatusCode::OK,
+        Json(
+            rows.into_iter()
+                .map(|row| AuditEntryDto {
+                    event_id: row.event_id.as_uuid(),
+                    event_type: row.event_type,
+                    actor: row.actor,
+                    federation_study_id: row.federation_study_id.map(|id| id.as_uuid()),
+                    timestamp: row.timestamp,
+                    ledger_reference: row.ledger_reference,
+                })
+                .collect(),
+        ),
+    ))
+}
+
+#[derive(Debug, Serialize)]
+struct OrganizationDto {
+    organization_id: Uuid,
+    name: String,
+    trust_status: medmesh_core::TrustStatus,
+}
+
+/// Trusted organizations, ledger-derived membership cache (M8 T2, `GET /organizations`).
+async fn get_organizations(
+    State(state): State<AdminState>,
+    headers: HeaderMap,
+) -> Result<(StatusCode, Json<Vec<OrganizationDto>>), (StatusCode, Json<ErrorDto>)> {
+    check_auth(&headers, &state.admin_token)?;
+
+    let rows = state.organizations.list_all().await.map_err(|e| {
+        (
+            StatusCode::BAD_GATEWAY,
+            Json(ErrorDto {
+                error: e.to_string(),
+            }),
+        )
+    })?;
+
+    Ok((
+        StatusCode::OK,
+        Json(
+            rows.into_iter()
+                .map(|row| OrganizationDto {
+                    organization_id: row.organization_id.as_uuid(),
+                    name: row.name,
+                    trust_status: row.trust_status,
+                })
+                .collect(),
+        ),
+    ))
+}
+
 pub fn router(state: AdminState) -> Router {
     Router::new()
-        .route("/studies", post(post_studies))
+        .route("/studies", post(post_studies).get(get_studies))
         .route("/studies/:federation_study_id/grants", post(post_grants))
         .route("/grants/:grant_id/revoke", post(post_revoke))
         .route(
@@ -1239,7 +1418,7 @@ pub fn router(state: AdminState) -> Router {
             "/inbound-shares/:grant_operation_id/reject",
             post(post_inbound_share_reject),
         )
-        .route("/transfers", post(post_transfers))
+        .route("/transfers", post(post_transfers).get(get_transfers))
         .route("/access-requests", get(get_access_requests))
         .route(
             "/patients/:federation_patient_id/studies",
@@ -1261,5 +1440,7 @@ pub fn router(state: AdminState) -> Router {
             "/merge-requests/:operation_id/reject",
             post(post_merge_request_reject),
         )
+        .route("/audit", get(get_audit))
+        .route("/organizations", get(get_organizations))
         .with_state(state)
 }

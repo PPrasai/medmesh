@@ -235,6 +235,26 @@ async fn node_with_bootstrap_peer_reports_it_connected_via_health() {
     assert_eq!(health_b["mode"], "READY");
     assert_eq!(health_b["peers"], 1);
 
+    // M8 T2: the ConnectionEstablished local audit event lands independently on each side of
+    // the connection (ADR-0010's fixed local-event vocabulary).
+    let audit_a: Value = reqwest::Client::new()
+        .get(format!("http://{}/audit", node_a.local_addr))
+        .bearer_auth("test-admin-token-a")
+        .send()
+        .await
+        .expect("GET /audit")
+        .json()
+        .await
+        .expect("JSON body");
+    assert!(
+        audit_a
+            .as_array()
+            .expect("array response")
+            .iter()
+            .any(|e| e["event_type"] == "ConnectionEstablished"),
+        "expected a ConnectionEstablished audit entry on node a, got: {audit_a:?}"
+    );
+
     node_a.db.close().await;
     node_b.db.close().await;
     let _ = std::fs::remove_file(&sqlite_a);

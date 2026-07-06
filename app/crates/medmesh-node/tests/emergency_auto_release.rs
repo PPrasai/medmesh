@@ -474,6 +474,25 @@ async fn emergency_request_auto_releases_with_no_operator_grant_call() {
         "the auto-released grant must be flagged emergency"
     );
 
+    // 3b. M8 T2/ADR-0054: the mandatory post-hoc review record lands in the Custodian's local
+    // audit trail, attributed to the automated trigger (ADR-0042 `system:` convention) rather
+    // than a fabricated operator identity.
+    let cust_audit: Value = http
+        .get(format!("{base_cust}/audit"))
+        .bearer_auth(cust_token)
+        .send()
+        .await
+        .expect("GET /audit")
+        .json()
+        .await
+        .expect("JSON body");
+    let cust_audit = cust_audit.as_array().expect("array response");
+    assert!(
+        cust_audit.iter().any(|e| e["event_type"] == "AccessGranted"
+            && e["federation_study_id"] == federation_study_id),
+        "expected an AccessGranted post-hoc review audit entry, got: {cust_audit:?}"
+    );
+
     // 4. The transfer completes end-to-end, exactly as a normal pull would.
     let (cust_bytes, cust_total) =
         wait_for_transfer_completed(&node_cust.db, &federation_study_id).await;

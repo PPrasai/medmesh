@@ -204,6 +204,64 @@ async fn authorized_register_grant_and_revoke_succeed_and_missing_token_is_rejec
         .expect("request completes");
     assert_eq!(double_revoke.status(), 409);
 
+    // M8 T2: the read endpoints all require auth and match their OpenAPI response shapes.
+    for path in ["/studies", "/transfers", "/audit", "/organizations"] {
+        let unauthorized = client
+            .get(format!("{base}{path}"))
+            .send()
+            .await
+            .expect("request completes");
+        assert_eq!(unauthorized.status(), 401, "{path} must require auth");
+    }
+
+    let studies = client
+        .get(format!("{base}/studies"))
+        .bearer_auth("test-admin-token-t5")
+        .send()
+        .await
+        .expect("request completes");
+    assert_eq!(studies.status(), 200);
+    let studies: Value = studies.json().await.expect("JSON body");
+    let studies = studies.as_array().expect("array response");
+    assert!(studies
+        .iter()
+        .any(|s| s["federation_study_id"] == federation_study_id));
+
+    let transfers = client
+        .get(format!("{base}/transfers"))
+        .bearer_auth("test-admin-token-t5")
+        .send()
+        .await
+        .expect("request completes");
+    assert_eq!(transfers.status(), 200);
+    assert!(transfers
+        .json::<Value>()
+        .await
+        .expect("JSON body")
+        .is_array());
+
+    let organizations = client
+        .get(format!("{base}/organizations"))
+        .bearer_auth("test-admin-token-t5")
+        .send()
+        .await
+        .expect("request completes");
+    assert_eq!(organizations.status(), 200);
+    let organizations: Value = organizations.json().await.expect("JSON body");
+    let organizations = organizations.as_array().expect("array response");
+    assert!(organizations.iter().any(|o| o["organization_id"]
+        == "00000000-0000-0000-0000-0000000000a1"
+        && o["trust_status"] == "TRUSTED"));
+
+    let audit = client
+        .get(format!("{base}/audit"))
+        .bearer_auth("test-admin-token-t5")
+        .send()
+        .await
+        .expect("request completes");
+    assert_eq!(audit.status(), 200);
+    assert!(audit.json::<Value>().await.expect("JSON body").is_array());
+
     node.db.close().await;
     let _ = std::fs::remove_file(&sqlite_path);
 }

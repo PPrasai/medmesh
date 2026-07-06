@@ -18,6 +18,10 @@ pub struct StudyRow {
     /// Logical delete (`db_schema.sql`) on managed-copy removal (UC-4, M8 T1 task i) -- always
     /// `false` for a freshly created row.
     pub tombstoned: bool,
+    /// RFC3339 timestamp, set by the caller at creation time (M8 T2, `GET /studies`) -- same
+    /// convention `GrantRow::granted_at` already uses; the storage layer never generates its
+    /// own timestamp.
+    pub created_at: String,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -58,4 +62,8 @@ pub trait StudyStorePort: Send + Sync {
         &self,
         federation_study_id: FederationStudyId,
     ) -> Result<(), StudyStoreError>;
+
+    /// Every study this node has a local record of, custodied or a Consumer's managed copy
+    /// (M8 T2, `GET /studies`).
+    async fn list_all(&self) -> Result<Vec<StudyRow>, StudyStoreError>;
 }
