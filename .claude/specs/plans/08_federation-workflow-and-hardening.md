@@ -189,6 +189,28 @@ shipped behavior and ADR-0025 unresolved.
   operator action). Surfaced a real transport bug fixed as ADR-0051 (libp2p's default 10s
   `idle_connection_timeout` was dropping the connection during the TTL's idle gap).
 
+#### T1 sub-breakdown: UC-6 integrity failure (two-node acceptance test)
+
+- **UC-6 (integrity failure aborts import).** The hash-mismatch mechanism itself
+  (`medmesh-transfer::engine::receive`) was already unit-proven; missing was a *real* two-node
+  test through the full admin-API/dispatch/ledger wiring. New `integrity_failure.rs`: a real
+  request-first (UC-2) transfer, with a background task racing the Custodian's own dispatch
+  coordinator -- it polls the Custodian's local `transfer_sessions` for the OUTBOUND row
+  `create_outbound_session` persists *right before* `engine.send` is spawned, and the instant
+  that row appears, overwrites the exported spool file's bytes on disk (same length, so
+  `total_bytes` stays consistent) -- the last possible moment before the (single-chunk) file
+  gets read. A `tokio::task::yield_now()` busy-poll (not a timer-based `sleep`, which lost the
+  race in testing) reliably wins in practice; confirmed across multiple runs against the live
+  ledger. Asserts: Consumer's INBOUND session reaches `FAILED` (never `COMPLETED`), the
+  Consumer's `studies.local_pacs_reference` placeholder is never replaced (import never called),
+  and no `TransferCompleted` lands on-ledger for the grant even after a settle window.
+  **Gap found, not yet fixed:** per `01_use_cases.md`'s UC-6 Flow, a hash mismatch should also
+  notify the Custodian and record a local audit event -- `dispatch.rs` currently only logs the
+  failure (`tracing::error!`), no P2P notification, no audit_log write (no `AuditPort` exists
+  yet at all, T2's job). Not required by UC-6's own stated acceptance bar ("proven by
+  integrity_hash vectors + an integration test injecting a corrupted payload"), so left for a
+  future task rather than expanding this one's scope.
+
 ### T2 — Operational readiness: health, metrics, audit, diagnostics
 - **Precondition:** T1.
 - **Change:** complete `medmesh-api` read endpoints (`/transfers`, `/audit`, `/organizations`,
