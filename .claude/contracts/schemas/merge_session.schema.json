@@ -11,8 +11,9 @@
       "type": "object",
       "description": "Initiator -> counterparty: proposes that alias_patient_id and canonical_patient_id_candidate are the same person, with PHI-bearing evidence (demographics) carried peer-to-peer only.",
       "additionalProperties": false,
-      "required": ["alias_patient_id", "canonical_patient_id_candidate", "requesting_org_id", "justification"],
+      "required": ["operation_id", "alias_patient_id", "canonical_patient_id_candidate", "requesting_org_id", "justification"],
       "properties": {
+        "operation_id": { "$ref": "#/$defs/Uuid", "description": "Minted by the initiator now, reused as the eventual PatientMerged.operation_id -- carried here so the counterparty can sign the exact tuple the pallet will later verify (ADR-0054-style fix, same bug class as ADR-0050's TransferReceipt)." },
         "alias_patient_id": { "$ref": "#/$defs/Uuid", "description": "The FPID the initiator believes is a duplicate." },
         "canonical_patient_id_candidate": { "$ref": "#/$defs/Uuid", "description": "The FPID the initiator proposes as the survivor." },
         "requesting_org_id": { "$ref": "#/$defs/Uuid" },
@@ -24,12 +25,13 @@
       "type": "object",
       "description": "Counterparty -> initiator: confirms the merge and co-signs it. The initiator uses counterparty_signature as the dual-sign half of the on-ledger PatientMerged event.",
       "additionalProperties": false,
-      "required": ["alias_patient_id", "canonical_patient_id", "counterparty_org_id", "counterparty_signature"],
+      "required": ["operation_id", "alias_patient_id", "canonical_patient_id", "counterparty_org_id", "counterparty_signature"],
       "properties": {
+        "operation_id": { "$ref": "#/$defs/Uuid", "description": "Echoes RequestMergePayload.operation_id -- lets the initiator match this accept back to its pending request, and is part of the signed tuple below." },
         "alias_patient_id": { "$ref": "#/$defs/Uuid" },
         "canonical_patient_id": { "$ref": "#/$defs/Uuid" },
         "counterparty_org_id": { "$ref": "#/$defs/Uuid" },
-        "counterparty_signature": { "$ref": "#/$defs/SignatureHex", "description": "Counterparty's signature over (alias_patient_id, canonical_patient_id); becomes PatientMerged.counterparty_signature (ADR-0027)." }
+        "counterparty_signature": { "$ref": "#/$defs/SignatureHex", "description": "Counterparty's signature over (b\"PatientMerged\", operation_id, alias_patient_id, canonical_patient_id) -- byte-for-byte the pallet's merge_patients extrinsic verification tuple (contracts/schemas/events.schema.json#/$defs/PatientMerged); becomes PatientMerged.counterparty_signature (ADR-0027)." }
       }
     },
 
@@ -37,8 +39,9 @@
       "type": "object",
       "description": "Counterparty -> initiator: declines the proposed merge. No ledger event is produced; both FPIDs remain distinct.",
       "additionalProperties": false,
-      "required": ["alias_patient_id", "canonical_patient_id_candidate", "counterparty_org_id"],
+      "required": ["operation_id", "alias_patient_id", "canonical_patient_id_candidate", "counterparty_org_id"],
       "properties": {
+        "operation_id": { "$ref": "#/$defs/Uuid", "description": "Echoes RequestMergePayload.operation_id -- lets the initiator match this reject back to its pending request. Not part of any signature (a reject commits nothing on-ledger)." },
         "alias_patient_id": { "$ref": "#/$defs/Uuid" },
         "canonical_patient_id_candidate": { "$ref": "#/$defs/Uuid" },
         "counterparty_org_id": { "$ref": "#/$defs/Uuid" },

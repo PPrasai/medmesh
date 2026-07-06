@@ -10,10 +10,10 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use medmesh_application::{
-    grant_access, notify_accept_transfer, notify_access_granted, notify_access_revoked,
-    notify_reject_transfer, notify_request_transfer, register_study, request_transfer,
-    revoke_access, GrantAccessInput, RegisterStudyInput, RequestTransferInput, RevokeAccessInput,
-    WorkflowError,
+    grant_access, notify_accept_merge, notify_accept_transfer, notify_access_granted,
+    notify_access_revoked, notify_reject_merge, notify_reject_transfer, notify_request_merge,
+    notify_request_transfer, register_study, request_transfer, revoke_access, GrantAccessInput,
+    RegisterStudyInput, RequestTransferInput, RevokeAccessInput, WorkflowError,
 };
 use medmesh_core::{
     CustodianAccessState, FederationPatientId, FederationStudyId, GrantStatus, InboundShareStatus,
@@ -22,7 +22,8 @@ use medmesh_core::{
 use medmesh_ports::{
     AccessRequestRow, AccessRequestStoreError, AccessRequestStorePort, GrantPushPort, GrantRow,
     GrantStoreError, GrantStorePort, InboundShareRow, InboundShareStoreError,
-    InboundShareStorePort, LedgerPort, OutboxPort, StudyRow, StudyStorePort, TransportPort,
+    InboundShareStorePort, LedgerPort, OutboxPort, PatientAliasStorePort, PendingInboundMerges,
+    PendingOutboundMerge, PendingOutboundMerges, StudyRow, StudyStorePort, TransportPort,
 };
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -65,6 +66,19 @@ pub struct AdminState {
     /// `sharing.push_accept_ttl_ms` (ADR-0025, UC-14, task j): the accept-gate TTL a grant-first
     /// push's `inbound_shares` row gets, computed into an absolute `expires_at` at grant time.
     pub push_accept_ttl_ms: u64,
+    /// This node's raw Ed25519 org-key seed (ADR-0011) -- signs a merge accept's
+    /// `counterparty_signature` (UC-17), distinct from `node_secret_key` which signs the P2P
+    /// envelope itself.
+    pub org_secret_key: Arc<[u8; 32]>,
+    /// Local mirror of on-ledger `PatientMerged` (UC-17) -- written on a successful merge
+    /// (read-time resolution, ADR-0045 item 1).
+    pub patient_aliases: Arc<dyn PatientAliasStorePort>,
+    /// Shared with `medmesh-node`'s dispatch coordinator (UC-17): `RequestMerge`s this node
+    /// received as counterparty and hasn't yet accepted/rejected.
+    pub pending_inbound_merges: PendingInboundMerges,
+    /// Shared with `medmesh-node`'s dispatch coordinator (UC-17): `RequestMerge`s this node sent
+    /// as initiator and is awaiting `AcceptMerge`/`RejectMerge` for.
+    pub pending_outbound_merges: PendingOutboundMerges,
 }
 
 /// Acting-user attribution (ADR-0032): the node has no session model of its own, so the caller
@@ -110,6 +124,7 @@ fn workflow_err(e: WorkflowError) -> (StatusCode, Json<ErrorDto>) {
     let status = match &e {
         WorkflowError::InvalidTransition(_) => StatusCode::BAD_REQUEST,
         WorkflowError::Ledger(_) => StatusCode::BAD_GATEWAY,
+        WorkflowError::MergeLedger(_) => StatusCode::BAD_GATEWAY,
     };
     (
         status,
@@ -763,6 +778,230 @@ async fn post_inbound_share_reject(
     Ok((StatusCode::OK, Json(inbound_share_dto(&row))))
 }
 
+#[derive(Debug, Deserialize)]
+struct RequestMergeInputDto {
+    alias_patient_id: Uuid,
+    canonical_patient_id_candidate: Uuid,
+    counterparty_org_id: Uuid,
+    /// Operator-supplied; no peer directory service exists yet (same M8 T1 design decision as
+    /// every other cross-node call in this API).
+    counterparty_node_id: Uuid,
+    justification: String,
+}
+
+#[derive(Debug, Serialize)]
+struct MergeRequestSentDto {
+    operation_id: Uuid,
+}
+
+/// UC-17, initiator side: proposes a merge to a counterparty org. `PatientMerged` isn't
+/// committed here -- only once the counterparty accepts (`AcceptMerge`, handled in
+/// `medmesh-node`'s dispatch coordinator).
+async fn post_merge_requests(
+    State(state): State<AdminState>,
+    headers: HeaderMap,
+    Json(input): Json<RequestMergeInputDto>,
+) -> Result<(StatusCode, Json<MergeRequestSentDto>), (StatusCode, Json<ErrorDto>)> {
+    check_auth(&headers, &state.admin_token)?;
+
+    let operation_id = OperationId::new_v4();
+    let alias_patient_id = FederationPatientId::from(input.alias_patient_id);
+    let canonical_patient_id_candidate =
+        FederationPatientId::from(input.canonical_patient_id_candidate);
+    let counterparty_org_id = OrganizationId::from(input.counterparty_org_id);
+    let counterparty_node_id = NodeId::from(input.counterparty_node_id);
+
+    state.pending_outbound_merges.lock().unwrap().insert(
+        operation_id,
+        PendingOutboundMerge {
+            counterparty_node_id,
+            counterparty_org_id,
+            alias_patient_id,
+            canonical_patient_id_candidate,
+        },
+    );
+
+    notify_request_merge(
+        state.transport.as_ref(),
+        state.node_secret_key.as_ref().as_slice(),
+        state.own_node_id,
+        counterparty_node_id,
+        operation_id,
+        alias_patient_id,
+        canonical_patient_id_candidate,
+        state.own_org_id,
+        input.justification,
+    )
+    .await
+    .map_err(|e| {
+        (
+            StatusCode::BAD_GATEWAY,
+            Json(ErrorDto {
+                error: e.to_string(),
+            }),
+        )
+    })?;
+
+    Ok((
+        StatusCode::ACCEPTED,
+        Json(MergeRequestSentDto {
+            operation_id: operation_id.as_uuid(),
+        }),
+    ))
+}
+
+#[derive(Debug, Serialize)]
+struct PendingMergeRequestDto {
+    operation_id: Uuid,
+    alias_patient_id: Uuid,
+    canonical_patient_id_candidate: Uuid,
+    requesting_org_id: Uuid,
+    justification: String,
+}
+
+/// UC-17, counterparty side: lists `RequestMerge`s awaiting this operator's accept/reject
+/// decision. In-memory only (ADR-0054-style scope decision, no schema table) -- a restart loses
+/// a pending request, re-triggerable by the initiator.
+async fn get_merge_requests(
+    State(state): State<AdminState>,
+    headers: HeaderMap,
+) -> Result<(StatusCode, Json<Vec<PendingMergeRequestDto>>), (StatusCode, Json<ErrorDto>)> {
+    check_auth(&headers, &state.admin_token)?;
+
+    let rows: Vec<PendingMergeRequestDto> = state
+        .pending_inbound_merges
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|(operation_id, pending)| PendingMergeRequestDto {
+            operation_id: operation_id.as_uuid(),
+            alias_patient_id: pending.alias_patient_id.as_uuid(),
+            canonical_patient_id_candidate: pending.canonical_patient_id_candidate.as_uuid(),
+            requesting_org_id: pending.requesting_org_id.as_uuid(),
+            justification: pending.justification.clone(),
+        })
+        .collect();
+
+    Ok((StatusCode::OK, Json(rows)))
+}
+
+/// UC-17, counterparty side: confirms the merge, co-signs it (org key, ADR-0011), and sends
+/// `AcceptMerge` back to the initiator, which commits the dual-signed `PatientMerged` event.
+/// Also records the local `patient_aliases` row on this side (read-time resolution, ADR-0045
+/// item 1) -- the initiator records its own copy independently upon receiving this `AcceptMerge`.
+async fn post_merge_request_accept(
+    State(state): State<AdminState>,
+    headers: HeaderMap,
+    Path(operation_id): Path<Uuid>,
+) -> Result<(StatusCode, Json<()>), (StatusCode, Json<ErrorDto>)> {
+    check_auth(&headers, &state.admin_token)?;
+    let operation_id = OperationId::from(operation_id);
+
+    let pending = state
+        .pending_inbound_merges
+        .lock()
+        .unwrap()
+        .remove(&operation_id);
+    let Some(pending) = pending else {
+        return Err((
+            StatusCode::NOT_FOUND,
+            Json(ErrorDto {
+                error: format!("no pending inbound merge request for {operation_id}"),
+            }),
+        ));
+    };
+
+    notify_accept_merge(
+        state.transport.as_ref(),
+        state.node_secret_key.as_ref().as_slice(),
+        state.org_secret_key.as_ref().as_slice(),
+        state.own_node_id,
+        pending.initiator_node_id,
+        operation_id,
+        pending.alias_patient_id,
+        pending.canonical_patient_id_candidate,
+        state.own_org_id,
+    )
+    .await
+    .map_err(|e| {
+        (
+            StatusCode::BAD_GATEWAY,
+            Json(ErrorDto {
+                error: e.to_string(),
+            }),
+        )
+    })?;
+
+    if let Err(e) = state
+        .patient_aliases
+        .insert(
+            pending.alias_patient_id,
+            pending.canonical_patient_id_candidate,
+            &now_rfc3339(),
+        )
+        .await
+    {
+        tracing::error!(error = %e, "failed to record the local patient_aliases row after accepting a merge");
+    }
+
+    Ok((StatusCode::OK, Json(())))
+}
+
+#[derive(Debug, Deserialize)]
+struct RejectMergeInputDto {
+    #[serde(default)]
+    reason: Option<String>,
+}
+
+/// UC-17, counterparty side: declines the proposed merge. No ledger event, both FPIDs remain
+/// distinct.
+async fn post_merge_request_reject(
+    State(state): State<AdminState>,
+    headers: HeaderMap,
+    Path(operation_id): Path<Uuid>,
+    Json(input): Json<RejectMergeInputDto>,
+) -> Result<(StatusCode, Json<()>), (StatusCode, Json<ErrorDto>)> {
+    check_auth(&headers, &state.admin_token)?;
+    let operation_id = OperationId::from(operation_id);
+
+    let pending = state
+        .pending_inbound_merges
+        .lock()
+        .unwrap()
+        .remove(&operation_id);
+    let Some(pending) = pending else {
+        return Err((
+            StatusCode::NOT_FOUND,
+            Json(ErrorDto {
+                error: format!("no pending inbound merge request for {operation_id}"),
+            }),
+        ));
+    };
+
+    notify_reject_merge(
+        state.transport.as_ref(),
+        state.node_secret_key.as_ref().as_slice(),
+        state.own_node_id,
+        pending.initiator_node_id,
+        operation_id,
+        pending.alias_patient_id,
+        pending.canonical_patient_id_candidate,
+        state.own_org_id,
+        input.reason,
+    )
+    .await
+    .map_err(|e| {
+        (
+            StatusCode::BAD_GATEWAY,
+            Json(ErrorDto {
+                error: e.to_string(),
+            }),
+        )
+    })?;
+
+    Ok((StatusCode::OK, Json(())))
+}
+
 pub fn router(state: AdminState) -> Router {
     Router::new()
         .route("/studies", post(post_studies))
@@ -778,5 +1017,17 @@ pub fn router(state: AdminState) -> Router {
         )
         .route("/transfers", post(post_transfers))
         .route("/access-requests", get(get_access_requests))
+        .route(
+            "/merge-requests",
+            post(post_merge_requests).get(get_merge_requests),
+        )
+        .route(
+            "/merge-requests/:operation_id/accept",
+            post(post_merge_request_accept),
+        )
+        .route(
+            "/merge-requests/:operation_id/reject",
+            post(post_merge_request_reject),
+        )
         .with_state(state)
 }

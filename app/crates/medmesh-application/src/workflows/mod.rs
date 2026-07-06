@@ -7,7 +7,7 @@ mod noop;
 mod two_step;
 
 pub use ledger_workflows::{
-    acknowledge_deletion, commit_transfer_completed, grant_access, register_study,
+    acknowledge_deletion, commit_transfer_completed, grant_access, merge_patients, register_study,
     request_transfer, revoke_access, DeletionAckInput, GrantAccessInput, RegisterStudyInput,
     RequestTransferInput, RevokeAccessInput, TransferCompletedInput, WorkflowError,
 };

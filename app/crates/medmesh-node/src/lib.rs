@@ -215,6 +215,8 @@ pub async fn bootstrap(config: &RawConfig) -> anyhow::Result<BootedNode> {
         Arc::new(medmesh_storage::SqliteStudyStore::new(db.clone()));
     let inbound_shares: Arc<dyn medmesh_ports::InboundShareStorePort> =
         Arc::new(medmesh_storage::SqliteInboundShareStore::new(db.clone()));
+    let patient_aliases: Arc<dyn medmesh_ports::PatientAliasStorePort> =
+        Arc::new(medmesh_storage::SqlitePatientAliasStore::new(db.clone()));
     let pacs = build_pacs_port(config)?;
 
     // Constructed before `DispatchContext` and shared with `GrantPusher` directly (not via a
@@ -222,6 +224,12 @@ pub async fn bootstrap(config: &RawConfig) -> anyhow::Result<BootedNode> {
     // `grant_push` field (UC-18's emergency auto-release), so `GrantPusher` depending on the
     // whole `DispatchContext` would mean neither could finish building without the other.
     let pending_proposals: dispatch::PendingProposals =
+        Arc::new(std::sync::Mutex::new(std::collections::HashMap::new()));
+    // Shared with `medmesh-api`'s admin endpoints (UC-17) -- neither crate may depend on the
+    // other, so this in-memory pending-merge state is constructed once here and handed to both.
+    let pending_inbound_merges: medmesh_ports::PendingInboundMerges =
+        Arc::new(std::sync::Mutex::new(std::collections::HashMap::new()));
+    let pending_outbound_merges: medmesh_ports::PendingOutboundMerges =
         Arc::new(std::sync::Mutex::new(std::collections::HashMap::new()));
     let grant_push: Arc<dyn medmesh_ports::GrantPushPort> = Arc::new(GrantPusher {
         pacs: pacs.clone(),
@@ -250,10 +258,13 @@ pub async fn bootstrap(config: &RawConfig) -> anyhow::Result<BootedNode> {
         grant_push.clone(),
         config.sharing.emergency_auto_release,
         config.sharing.reason_for_access_ledger_hash,
+        patient_aliases.clone(),
+        pending_inbound_merges.clone(),
+        pending_outbound_merges.clone(),
         config.node_identity.organization_id,
         config.node_identity.node_id,
         node_secret_key.clone(),
-        org_secret_key,
+        org_secret_key.clone(),
         config.transport_limits.chunk_size_min_bytes,
         config.transport_limits.chunk_size_max_bytes,
         config.transport_limits.spool_directory_path.clone(),
@@ -277,10 +288,14 @@ pub async fn bootstrap(config: &RawConfig) -> anyhow::Result<BootedNode> {
         access_requests,
         transport: transport.clone(),
         node_secret_key,
+        org_secret_key,
         studies,
         grant_push,
         grants,
         push_accept_ttl_ms: config.sharing.push_accept_ttl_ms,
+        patient_aliases,
+        pending_inbound_merges,
+        pending_outbound_merges,
     };
 
     let router = medmesh_api::router(health_state, admin_state);

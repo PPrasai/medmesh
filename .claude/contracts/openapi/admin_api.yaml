@@ -154,6 +154,63 @@ paths:
       responses:
         "200": { description: OK, content: { application/json: { schema: { type: array, items: { $ref: "#/components/schemas/AccessRequest" } } } } }
         "401": { description: Unauthorized, content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
+  /merge-requests:
+    get:
+      summary: List pending inbound merge requests awaiting accept/reject (Counterparty, UC-17)
+      description: >
+        In-memory only (no schema table, ADR-0054-style scope decision) -- a restart loses a
+        pending request, re-triggerable by the initiator's RequestMerge.
+      operationId: listMergeRequests
+      responses:
+        "200": { description: OK, content: { application/json: { schema: { type: array, items: { $ref: "#/components/schemas/PendingMergeRequest" } } } } }
+        "401": { description: Unauthorized, content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
+    post:
+      summary: Propose a federated patient merge (Initiator, UC-17, ADR-0027)
+      description: >
+        Sends a best-effort RequestMerge P2P notification to the counterparty; PatientMerged is
+        not committed here -- only once the counterparty accepts (POST
+        /merge-requests/{operationId}/accept), which triggers the dual-signed commit
+        (ADR-0055). No peer directory service exists yet, so the operator supplies
+        counterparty_node_id explicitly.
+      operationId: requestMerge
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/RequestMergeInput" }
+      responses:
+        "202": { description: Request sent, content: { application/json: { schema: { $ref: "#/components/schemas/MergeRequestSent" } } } }
+        "401": { description: Unauthorized, content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
+  /merge-requests/{operationId}/accept:
+    post:
+      summary: Accept a pending inbound merge request (Counterparty, UC-17, ADR-0027)
+      description: >
+        Co-signs the merge (org key, ADR-0011) and sends AcceptMerge back to the initiator,
+        which commits the dual-signed PatientMerged event. Also records this side's own
+        patient_aliases row (read-time resolution, ADR-0045 item 1).
+      operationId: acceptMergeRequest
+      parameters:
+        - { name: operationId, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        "200": { description: Accepted }
+        "401": { description: Unauthorized, content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
+        "404": { description: No pending merge request for this operationId, content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
+  /merge-requests/{operationId}/reject:
+    post:
+      summary: Reject a pending inbound merge request (Counterparty, UC-17, ADR-0027)
+      description: No ledger event is produced; both FPIDs remain distinct.
+      operationId: rejectMergeRequest
+      parameters:
+        - { name: operationId, in: path, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/RejectMergeInput" }
+      responses:
+        "200": { description: Rejected }
+        "401": { description: Unauthorized, content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
+        "404": { description: No pending merge request for this operationId, content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
   /audit:
     get:
       summary: View local audit history (no PHI)
@@ -248,6 +305,7 @@ components:
         custodian_org_id: { type: string, format: uuid }
         custodian_node_id: { type: string, format: uuid, description: "Operator-supplied; no peer directory service exists yet (M8 T1)." }
         reason_for_access: { type: string, nullable: true }
+        emergency: { type: boolean, default: false, description: "Emergency/break-glass pull (UC-18, ADR-0028). Requires reason_for_access (mandatory structured justification). If the Custodian has sharing.emergency_auto_release enabled, auto-grants and auto-pushes immediately -- no operator action (ADR-0054)." }
     AccessRequest:
       type: object
       required: [request_id, direction, counterparty_org_id, status, emergency]
@@ -261,6 +319,35 @@ components:
         emergency: { type: boolean }
         status: { type: string, enum: [PENDING, APPROVED, DENIED, EXPIRED] }
         requested_by_user: { type: string, nullable: true }
+    RequestMergeInput:
+      type: object
+      required: [alias_patient_id, canonical_patient_id_candidate, counterparty_org_id, counterparty_node_id, justification]
+      additionalProperties: false
+      properties:
+        alias_patient_id: { type: string, format: uuid, description: "The FPID the initiator believes is a duplicate." }
+        canonical_patient_id_candidate: { type: string, format: uuid, description: "The FPID the initiator proposes as the survivor." }
+        counterparty_org_id: { type: string, format: uuid }
+        counterparty_node_id: { type: string, format: uuid, description: "Operator-supplied; no peer directory service exists yet (M8 T1)." }
+        justification: { type: string, minLength: 1, description: "PHI-bearing evidence, peer-to-peer only (ADR-0024), never on-ledger." }
+    MergeRequestSent:
+      type: object
+      required: [operation_id]
+      properties:
+        operation_id: { type: string, format: uuid }
+    PendingMergeRequest:
+      type: object
+      required: [operation_id, alias_patient_id, canonical_patient_id_candidate, requesting_org_id, justification]
+      properties:
+        operation_id: { type: string, format: uuid }
+        alias_patient_id: { type: string, format: uuid }
+        canonical_patient_id_candidate: { type: string, format: uuid }
+        requesting_org_id: { type: string, format: uuid }
+        justification: { type: string }
+    RejectMergeInput:
+      type: object
+      additionalProperties: false
+      properties:
+        reason: { type: string, nullable: true }
     Transfer:
       type: object
       required: [transfer_id, federation_study_id, status, bytes_transferred]

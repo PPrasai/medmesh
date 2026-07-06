@@ -10,6 +10,34 @@ ledger spike). These decisions are binding on the specs, contracts, and plans in
 
 ---
 
+## 2026-07-06 — ADR-0055 — `merge_session.schema.json` payloads gain `operation_id` (found before implementation, same bug class as ADR-0050)
+- Context: starting UC-17 (federated patient merge), before writing any Rust code -- the
+  pallet's `merge_patients` extrinsic (`app/ledger-node/pallets/medmesh-ledger/src/lib.rs`)
+  verifies both `writer_signature` and `counterparty_signature` against `(b"PatientMerged",
+  operation_id, alias_patient_id, canonical_patient_id).encode()`, but
+  `merge_session.schema.json`'s `RequestMergePayload`/`AcceptMergePayload` carried no
+  `operation_id` field at all, and `AcceptMergePayload.counterparty_signature`'s description
+  claimed the counterparty signs only `(alias_patient_id, canonical_patient_id)`. Following the
+  contract as written would have produced a P2P handshake whose accept-signature never verifies
+  against the real chain -- identical shape to ADR-0050's `TransferReceipt` gap, caught this time
+  during contract review rather than via a failing two-node test.
+- Decision (human-approved before implementing): add a required `operation_id` to
+  `RequestMergePayload` (minted by the initiator, the same id it will later submit
+  `PatientMerged` with) and echo it in `AcceptMergePayload`/`RejectMergePayload` (the latter
+  purely for request/response correlation, not signed -- a reject commits nothing on-ledger).
+  Corrected `AcceptMergePayload.counterparty_signature`'s description to state the pallet's
+  exact verification tuple.
+- Why: catching a wire-contract/pallet mismatch at the schema-review stage (before any code
+  exists to be wrong) is strictly cheaper than catching it via a failing integration test after
+  building the whole handshake against the wrong contract, as ADR-0050 had to.
+- Rules out: signing only `(alias_patient_id, canonical_patient_id)` as the schema originally
+  described (would never verify against the real pallet); minting the `operation_id` on the
+  counterparty's side instead of the initiator's (the initiator is the one that submits
+  `PatientMerged`, so it must be the one whose choice of id is authoritative).
+- Status: accepted
+
+---
+
 ## 2026-07-06 — ADR-0054 — UC-18 app-layer auto-release: entry point, scope, and what's deferred
 - Context: ADR-0053 closed the pallet-level gap (emergency reaches the chain); this decision
   covers the application-layer half -- how an emergency request actually triggers an auto-grant

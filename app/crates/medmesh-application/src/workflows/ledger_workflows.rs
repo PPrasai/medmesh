@@ -8,9 +8,9 @@
 use medmesh_core::{
     custodian_transition, CustodianAccessState, CustodianEvent, FederationPatientId,
     FederationStudyId, LedgerEventBase, OnLedgerEventPayload, OperationId, OrganizationId,
-    TransitionRejection,
+    PatientMergedPayload, TransitionRejection,
 };
-use medmesh_ports::{LedgerPort, OutboxPort};
+use medmesh_ports::{LedgerError, LedgerPort, OutboxPort};
 
 use crate::pending_ledger::{submit_or_queue, PendingLedgerError, SubmitOutcome};
 
@@ -20,6 +20,11 @@ pub enum WorkflowError {
     InvalidTransition(#[from] TransitionRejection),
     #[error("ledger submission failed: {0}")]
     Ledger(#[from] PendingLedgerError),
+    /// `merge_patients` submits directly via `LedgerPort::submit_patient_merge` -- a distinct
+    /// method from `submit`, with no `pending_operations`/outbox story (UC-9 resilience is out
+    /// of scope for UC-17, ADR-0054-style deferral).
+    #[error("patient merge submission failed: {0}")]
+    MergeLedger(#[from] LedgerError),
 }
 
 fn base(
@@ -234,4 +239,18 @@ pub async fn acknowledge_deletion(
     };
     let outcome = submit_or_queue(ledger, outbox, "DeletionAcknowledged", event).await?;
     Ok((next_state, outcome))
+}
+
+/// UC-17: the merge initiator commits the dual-signed `PatientMerged` event once the
+/// counterparty's `AcceptMerge` supplies `counterparty_signature`. No access-lifecycle state
+/// machine involved (a merge is patient-level, not scoped to one study's grant lifecycle) and no
+/// outbox queueing (`LedgerPort::submit_patient_merge` is a distinct method from `submit`, with
+/// no `pending_operations` story -- UC-9 resilience for merges is out of scope here, ADR-0054-
+/// style deferral).
+pub async fn merge_patients(
+    ledger: &dyn LedgerPort,
+    event: PatientMergedPayload,
+) -> Result<(), WorkflowError> {
+    ledger.submit_patient_merge(event).await?;
+    Ok(())
 }

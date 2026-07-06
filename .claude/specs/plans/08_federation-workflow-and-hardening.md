@@ -309,6 +309,52 @@ shipped behavior and ADR-0025 unresolved.
   `sudo(set_member)` tx-pool nonce contention across test binaries, passes cleanly alone -- not a
   regression from this change).
 
+#### T1 sub-breakdown: UC-17 federated patient merge
+
+- **Contract fix found before any code (ADR-0055):** `merge_session.schema.json`'s
+  `RequestMergePayload`/`AcceptMergePayload` carried no `operation_id`, but the pallet's
+  `merge_patients` verifies both signatures over `(b"PatientMerged", operation_id,
+  alias_patient_id, canonical_patient_id)` -- same bug class as ADR-0050's `TransferReceipt`.
+  Fixed the schema (added `operation_id`, echoed in `AcceptMergePayload`/`RejectMergePayload`,
+  corrected the signature description) before writing any Rust code against it.
+- **Scope (ADR-0054-extension decisions, human-approved):** ADR-0045 item 1 only (read-time
+  alias resolution) -- items 2/3 (simultaneous cross-merge tie-break, post-reject evidence
+  retention/purge) explicitly deferred, same treatment as UC-6/UC-18's deferred gaps. Pending
+  merge requests held in-memory only (`PendingInboundMerge`/`PendingOutboundMerge`,
+  `medmesh-ports`), matching `PendingProposal`'s existing precedent -- no new schema table.
+- **New pieces:** `medmesh-protocol::merge_session` (`RequestMergePayload`/`AcceptMergePayload`/
+  `RejectMergePayload`, the latter's `signable_bytes()` matching the pallet exactly);
+  `RequestMerge`/`AcceptMerge`/`RejectMerge` added to `KNOWN_MESSAGE_TYPES`;
+  `PatientAliasStorePort` + `SqlitePatientAliasStore` (`patient_aliases` table, previously
+  unused); `medmesh-application::merge_patients` (thin wrapper over
+  `LedgerPort::submit_patient_merge`, no outbox -- UC-9 resilience out of scope here) +
+  `notify_request_merge`/`notify_accept_merge`/`notify_reject_merge` (the latter two build and
+  sign the protocol-layer payload internally, so `medmesh-api` -- which may not depend on
+  `medmesh-protocol`, `04_architecture.md` §3 -- only ever passes raw fields).
+  `medmesh-node/src/dispatch.rs` handles inbound `RequestMerge` (records pending, counterparty
+  side), `AcceptMerge` (cross-checks against a `pending_outbound_merges` entry this node's own
+  operator actually sent -- a peer can't get this node to submit `PatientMerged` as
+  writer/initiator for a merge nobody here proposed -- then commits + records its own
+  `patient_aliases` row), `RejectMerge` (discards the pending outbound entry).
+  `medmesh-api`'s `POST /merge-requests` (initiator), `GET /merge-requests` +
+  `POST /merge-requests/{id}/accept` + `POST /merge-requests/{id}/reject` (counterparty) --
+  the pending-merge maps are constructed once by `bootstrap` and shared between
+  `DispatchContext` and `AdminState` (neither crate may depend on the other).
+- **Deferred, per scope decision:** the "every member reconciles patient_aliases" language in
+  ADR-0027/UC-17 is satisfied only for the initiator + counterparty (each writes its own row
+  directly); a general ledger-event-driven reconciliation consumer for every *other* consortium
+  member is not built (no such generic FPID-lookup infrastructure exists yet to retrofit either).
+- **Done:** `medmesh-protocol`'s `accept_merge_signable_bytes_matches_the_pallet_tuple_shape`
+  (unit); new `medmesh-node/tests/patient_merge.rs` -- two real nodes, each independently
+  registers a study under a different FPID for "the same patient" (UC-17's own actor
+  description), `accepted_merge_commits_dual_signed_and_reconciles_both_sides` (initiator
+  proposes, counterparty accepts, asserts both sides' `patient_aliases` resolve alias ->
+  canonical and the dual-signed `PatientMerged` lands on the real chain) and
+  `rejected_merge_produces_no_ledger_event_and_no_alias` (asserts no `PatientMerged` event and no
+  alias row on either side). Both passing against the live rebuilt chain; full
+  `medmesh-node --test '*'` suite re-run with no regressions (same pre-existing tx-pool nonce
+  flake as UC-18, confirmed unrelated).
+
 ### T2 — Operational readiness: health, metrics, audit, diagnostics
 - **Precondition:** T1.
 - **Change:** complete `medmesh-api` read endpoints (`/transfers`, `/audit`, `/organizations`,

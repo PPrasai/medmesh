@@ -9,9 +9,11 @@ mod inbound_share;
 mod ledger;
 mod ledger_sync;
 mod membership;
+mod merge_request;
 pub mod mocks;
 mod outbox;
 mod pacs;
+mod patient_alias;
 mod peer_cache;
 mod replay_guard;
 mod study;
@@ -28,8 +30,12 @@ pub use inbound_share::{InboundShareRow, InboundShareStoreError, InboundShareSto
 pub use ledger::{LedgerError, LedgerPort};
 pub use ledger_sync::{LedgerSyncCursor, LedgerSyncPort, LedgerSyncStoreError};
 pub use membership::MembershipPort;
+pub use merge_request::{
+    PendingInboundMerge, PendingInboundMerges, PendingOutboundMerge, PendingOutboundMerges,
+};
 pub use outbox::{OutboxError, OutboxPort, PendingOperation};
 pub use pacs::{PacsError, PacsPort, PacsStudyMetadata};
+pub use patient_alias::{PatientAliasStoreError, PatientAliasStorePort};
 pub use peer_cache::{PeerCacheError, PeerCachePort, PeerCacheRow};
 pub use replay_guard::{ReplayGuardError, ReplayGuardPort};
 pub use study::{StudyRow, StudyStoreError, StudyStorePort};

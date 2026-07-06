@@ -3,6 +3,7 @@
 
 mod envelope;
 mod handshake;
+mod merge_session;
 mod message_type;
 mod replay;
 mod signature;
@@ -18,6 +19,7 @@ pub use handshake::{
     validate_handshake, HandshakeCheck, HandshakeMessage, HandshakePayload, HandshakeRejection,
     HandshakeResponse, SignedHandshake,
 };
+pub use merge_session::{AcceptMergePayload, RejectMergePayload, RequestMergePayload};
 pub use message_type::{is_known_message_type, KNOWN_MESSAGE_TYPES};
 pub use replay::{check_replay, ReplayCheck, ReplayRejection};
 pub use signature::{decode_hex, sign_ed25519, verify_ed25519, SignatureError};

@@ -12,15 +12,18 @@ use std::sync::{Arc, Mutex};
 
 use medmesh_core::{
     CustodianAccessState, FederationStudyId, GrantStatus, NodeId, OperationId, OrganizationId,
+    PatientMergedPayload,
 };
 use medmesh_ports::{
     AccessRequestRow, AccessRequestStorePort, GrantPushPort, GrantRow, GrantStorePort,
-    IdempotencyStorePort, InboundShareStorePort, LedgerPort, OutboxPort, PacsPort, PeerCachePort,
-    ReplayGuardPort, StudyStorePort, TransferPort, TransferSessionStorePort, TransportEvent,
-    TransportPort,
+    IdempotencyStorePort, InboundShareStorePort, LedgerPort, OutboxPort, PacsPort,
+    PatientAliasStorePort, PeerCachePort, PendingInboundMerge, PendingInboundMerges,
+    PendingOutboundMerges, ReplayGuardPort, StudyStorePort, TransferPort, TransferSessionStorePort,
+    TransportEvent, TransportPort,
 };
 use medmesh_protocol::{
-    decode_hex, Envelope, TransferReceipt, TransferSessionAccept, TransferSessionProposal,
+    decode_hex, AcceptMergePayload, Envelope, RejectMergePayload, RequestMergePayload,
+    TransferReceipt, TransferSessionAccept, TransferSessionProposal,
 };
 use medmesh_transfer::{accept_proposal, create_outbound_session, StreamingTransfer};
 use medmesh_transport::Libp2pTransport;
@@ -88,6 +91,15 @@ pub struct DispatchContext {
     /// `sharing.reason_for_access_ledger_hash` (ADR-0029): whether an emergency auto-release
     /// hashes the local `reason_for_access` onto `AccessGranted.reason_for_access_hash`.
     pub reason_for_access_ledger_hash: bool,
+    /// Local mirror of on-ledger `PatientMerged` (UC-17) -- written by both sides of a
+    /// successful merge (read-time resolution, ADR-0045 item 1).
+    pub patient_aliases: Arc<dyn PatientAliasStorePort>,
+    /// Shared with `medmesh-api`'s admin endpoints (UC-17): `RequestMerge`s this node received
+    /// as counterparty and hasn't yet accepted/rejected.
+    pub pending_inbound_merges: PendingInboundMerges,
+    /// Shared with `medmesh-api`'s admin endpoints (UC-17): `RequestMerge`s this node sent as
+    /// initiator and is awaiting `AcceptMerge`/`RejectMerge` for.
+    pub pending_outbound_merges: PendingOutboundMerges,
     pub own_org_id: OrganizationId,
     pub own_node_id: NodeId,
     pub node_secret_key: Arc<[u8; 32]>,
@@ -124,6 +136,9 @@ impl DispatchContext {
         grant_push: Arc<dyn GrantPushPort>,
         emergency_auto_release: bool,
         reason_for_access_ledger_hash: bool,
+        patient_aliases: Arc<dyn PatientAliasStorePort>,
+        pending_inbound_merges: PendingInboundMerges,
+        pending_outbound_merges: PendingOutboundMerges,
         own_org_id: OrganizationId,
         own_node_id: NodeId,
         node_secret_key: Arc<[u8; 32]>,
@@ -150,6 +165,9 @@ impl DispatchContext {
             grant_push,
             emergency_auto_release,
             reason_for_access_ledger_hash,
+            patient_aliases,
+            pending_inbound_merges,
+            pending_outbound_merges,
             own_org_id,
             own_node_id,
             node_secret_key,
@@ -277,6 +295,15 @@ async fn handle_envelope(
         }
         "RejectTransfer" => {
             handle_reject_transfer(ctx, from, &envelope.payload).await?;
+        }
+        "RequestMerge" => {
+            handle_request_merge(ctx, from, &envelope.payload).await?;
+        }
+        "AcceptMerge" => {
+            handle_accept_merge(ctx, from, &envelope.payload).await?;
+        }
+        "RejectMerge" => {
+            handle_reject_merge(ctx, &envelope.payload).await?;
         }
         other => {
             tracing::debug!(
@@ -831,5 +858,111 @@ async fn handle_reject_transfer(
         .map_err(|e| anyhow::anyhow!("failed to persist the grant revocation: {e}"))?;
 
     tracing::info!(%from, %grant_operation_id, "push rejected/expired -- grant revoked");
+    Ok(())
+}
+
+/// Counterparty side (UC-17): an inbound `RequestMerge` is recorded in-memory, awaiting the
+/// operator's accept/reject decision via the admin API (`GET`/`POST /merge-requests`) -- no
+/// automatic response, matching the access-lifecycle pattern of every other operator-decision
+/// flow in this milestone (`access_requests`, `inbound_shares`).
+async fn handle_request_merge(
+    ctx: &DispatchContext,
+    from: NodeId,
+    payload: &[u8],
+) -> anyhow::Result<()> {
+    let request = RequestMergePayload::decode(&mut &payload[..])
+        .map_err(|e| anyhow::anyhow!("failed to decode RequestMerge: {e}"))?;
+    let operation_id = request.operation_id;
+    ctx.pending_inbound_merges.lock().unwrap().insert(
+        operation_id,
+        PendingInboundMerge {
+            initiator_node_id: from,
+            alias_patient_id: request.alias_patient_id,
+            canonical_patient_id_candidate: request.canonical_patient_id_candidate,
+            requesting_org_id: request.requesting_org_id,
+            justification: request.justification,
+        },
+    );
+    tracing::info!(%from, %operation_id, "recorded a pending inbound merge request awaiting accept/reject");
+    Ok(())
+}
+
+/// Initiator side (UC-17): an inbound `AcceptMerge` only proceeds if it matches a merge this
+/// node's own operator actually proposed (`pending_outbound_merges`) -- otherwise this node
+/// would submit `PatientMerged` as writer/initiator for a merge nobody here ever decided to
+/// start, just because some peer claimed to have accepted it. On a match, commits the
+/// dual-signed `PatientMerged` event and mirrors the alias into this node's own
+/// `patient_aliases` (read-time resolution, ADR-0045 item 1).
+async fn handle_accept_merge(
+    ctx: &DispatchContext,
+    from: NodeId,
+    payload: &[u8],
+) -> anyhow::Result<()> {
+    let accept = AcceptMergePayload::decode(&mut &payload[..])
+        .map_err(|e| anyhow::anyhow!("failed to decode AcceptMerge: {e}"))?;
+    let operation_id = accept.operation_id;
+
+    let pending = ctx
+        .pending_outbound_merges
+        .lock()
+        .unwrap()
+        .remove(&operation_id);
+    let Some(pending) = pending else {
+        tracing::error!(%from, %operation_id, "AcceptMerge does not match any merge this node initiated -- ignoring");
+        return Ok(());
+    };
+    if pending.counterparty_org_id != accept.counterparty_org_id
+        || pending.alias_patient_id != accept.alias_patient_id
+        || pending.canonical_patient_id_candidate != accept.canonical_patient_id
+    {
+        tracing::error!(
+            %from, %operation_id,
+            "AcceptMerge fields don't match the pending RequestMerge this node sent -- ignoring"
+        );
+        return Ok(());
+    }
+
+    let event = PatientMergedPayload {
+        operation_id,
+        writer_org_id: ctx.own_org_id,
+        counterparty_org_id: accept.counterparty_org_id,
+        timestamp: chrono::Utc::now().to_rfc3339(),
+        protocol_version: "1.0.0".to_string(),
+        alias_patient_id: accept.alias_patient_id,
+        canonical_patient_id: accept.canonical_patient_id,
+        writer_signature: String::new(), // recomputed by SubstrateLedger, never trusted here
+        counterparty_signature: accept.counterparty_signature,
+    };
+    if let Err(e) = medmesh_application::merge_patients(ctx.ledger.as_ref(), event).await {
+        tracing::error!(error = %e, %operation_id, "PatientMerged submission failed");
+        return Ok(());
+    }
+
+    if let Err(e) = ctx
+        .patient_aliases
+        .insert(
+            accept.alias_patient_id,
+            accept.canonical_patient_id,
+            &chrono::Utc::now().to_rfc3339(),
+        )
+        .await
+    {
+        tracing::error!(error = %e, "failed to record the local patient_aliases row after a successful merge");
+    }
+
+    tracing::info!(%from, %operation_id, "patient merge committed (initiator side)");
+    Ok(())
+}
+
+/// Initiator side (UC-17): the counterparty declined -- just discard the pending outbound
+/// request. No ledger event, both FPIDs remain distinct.
+async fn handle_reject_merge(ctx: &DispatchContext, payload: &[u8]) -> anyhow::Result<()> {
+    let reject = RejectMergePayload::decode(&mut &payload[..])
+        .map_err(|e| anyhow::anyhow!("failed to decode RejectMerge: {e}"))?;
+    ctx.pending_outbound_merges
+        .lock()
+        .unwrap()
+        .remove(&reject.operation_id);
+    tracing::info!(operation_id = %reject.operation_id, "merge request rejected by counterparty");
     Ok(())
 }

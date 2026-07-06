@@ -5,9 +5,14 @@
 //! regardless of whether this notification is delivered (UC-9) -- callers must log a failure
 //! here, never fail the caller-facing workflow because of it.
 
-use medmesh_core::{FederationStudyId, MessageId, NodeId, OperationId, OrganizationId};
+use medmesh_core::{
+    FederationPatientId, FederationStudyId, MessageId, NodeId, OperationId, OrganizationId,
+};
 use medmesh_ports::{TransportError, TransportPort};
-use medmesh_protocol::{sign_ed25519, Envelope, SignatureError};
+use medmesh_protocol::{
+    sign_ed25519, AcceptMergePayload, Envelope, RejectMergePayload, RequestMergePayload,
+    SignatureError,
+};
 use parity_scale_codec::Encode;
 
 #[derive(Debug, thiserror::Error)]
@@ -212,4 +217,120 @@ pub async fn notify_reject_transfer(
     )?;
     transport.send(custodian_node_id, envelope.encode()).await?;
     Ok(())
+}
+
+/// Builds, signs, and sends a `RequestMerge` envelope to the counterparty's node (UC-17,
+/// ADR-0027): proposes that `alias_patient_id` and `canonical_patient_id_candidate` are the same
+/// person. Takes raw fields (not a pre-built `RequestMergePayload`) so callers outside
+/// `medmesh-application` -- namely `medmesh-api`, which may not depend on `medmesh-protocol`
+/// (`04_architecture.md` §3) -- never construct a protocol-layer type themselves. The envelope's
+/// own `operation_id` is `operation_id` -- the same id reused end-to-end through `AcceptMerge`
+/// and the eventual `PatientMerged` ledger event (ADR-0055), not a fresh one.
+#[allow(clippy::too_many_arguments)]
+pub async fn notify_request_merge(
+    transport: &dyn TransportPort,
+    node_secret_key: &[u8],
+    sender_node_id: NodeId,
+    counterparty_node_id: NodeId,
+    operation_id: OperationId,
+    alias_patient_id: FederationPatientId,
+    canonical_patient_id_candidate: FederationPatientId,
+    requesting_org_id: OrganizationId,
+    justification: String,
+) -> Result<(), NotifyError> {
+    let payload = RequestMergePayload {
+        operation_id,
+        alias_patient_id,
+        canonical_patient_id_candidate,
+        requesting_org_id,
+        justification,
+    };
+    let envelope = build_signed_envelope(
+        node_secret_key,
+        sender_node_id,
+        "RequestMerge",
+        operation_id,
+        payload.encode(),
+    )?;
+    transport
+        .send(counterparty_node_id, envelope.encode())
+        .await?;
+    Ok(())
+}
+
+/// Builds, signs, and sends an `AcceptMerge` envelope back to the initiator's node (UC-17,
+/// ADR-0027): the counterparty's confirmation. Computes `counterparty_signature` itself (org
+/// key, ADR-0011) over `AcceptMergePayload::signable_bytes()` -- the exact tuple
+/// `pallet_medmesh_ledger::merge_patients` verifies (ADR-0055) -- so callers outside
+/// `medmesh-application` never touch protocol-layer signing directly.
+#[allow(clippy::too_many_arguments)]
+pub async fn notify_accept_merge(
+    transport: &dyn TransportPort,
+    node_secret_key: &[u8],
+    org_secret_key: &[u8],
+    sender_node_id: NodeId,
+    initiator_node_id: NodeId,
+    operation_id: OperationId,
+    alias_patient_id: FederationPatientId,
+    canonical_patient_id: FederationPatientId,
+    counterparty_org_id: OrganizationId,
+) -> Result<(), NotifyError> {
+    let unsigned = AcceptMergePayload {
+        operation_id,
+        alias_patient_id,
+        canonical_patient_id,
+        counterparty_org_id,
+        counterparty_signature: String::new(),
+    };
+    let signature = sign_ed25519(org_secret_key, &unsigned.signable_bytes())?;
+    let payload = AcceptMergePayload {
+        counterparty_signature: hex_encode(&signature),
+        ..unsigned
+    };
+    let envelope = build_signed_envelope(
+        node_secret_key,
+        sender_node_id,
+        "AcceptMerge",
+        operation_id,
+        payload.encode(),
+    )?;
+    transport.send(initiator_node_id, envelope.encode()).await?;
+    Ok(())
+}
+
+/// Builds, signs, and sends a `RejectMerge` envelope back to the initiator's node (UC-17,
+/// ADR-0027): the counterparty declines: no ledger event is produced, both FPIDs remain
+/// distinct.
+#[allow(clippy::too_many_arguments)]
+pub async fn notify_reject_merge(
+    transport: &dyn TransportPort,
+    node_secret_key: &[u8],
+    sender_node_id: NodeId,
+    initiator_node_id: NodeId,
+    operation_id: OperationId,
+    alias_patient_id: FederationPatientId,
+    canonical_patient_id_candidate: FederationPatientId,
+    counterparty_org_id: OrganizationId,
+    reason: Option<String>,
+) -> Result<(), NotifyError> {
+    let payload = RejectMergePayload {
+        operation_id,
+        alias_patient_id,
+        canonical_patient_id_candidate,
+        counterparty_org_id,
+        reason,
+    };
+    let envelope = build_signed_envelope(
+        node_secret_key,
+        sender_node_id,
+        "RejectMerge",
+        operation_id,
+        payload.encode(),
+    )?;
+    transport.send(initiator_node_id, envelope.encode()).await?;
+    Ok(())
+}
+
+fn hex_encode(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
