@@ -19,7 +19,7 @@
 //! custodian cannot act as its own consumer).
 
 use crate::mock::{new_test_ext, MedMeshLedger, RuntimeOrigin};
-use crate::{Error, MedMeshId, MemberStatus, OrgPublicKey, SignatureBytes};
+use crate::{Error, MedMeshId, MemberStatus, OrgPublicKey, Sha256Bytes, SignatureBytes};
 use codec::Encode;
 use sp_core::{ed25519, Pair};
 
@@ -93,16 +93,27 @@ fn request_transfer(study: &str, consumer: &str, op: &str) -> DispatchResultChec
     request_transfer_signed_by(consumer, study, consumer, op)
 }
 
-fn grant_access(
+#[allow(clippy::too_many_arguments)]
+fn grant_access_emergency(
     custodian: &str,
     study: &str,
     consumer: &str,
     op: &str,
     in_response_to: Option<&str>,
+    emergency: bool,
 ) -> DispatchResultCheck {
     let pair = org_keypair(custodian);
     let in_response_to_id = in_response_to.map(id);
-    let message = (b"AccessGranted", id(op), id(study), id(consumer), in_response_to_id).encode();
+    let message = (
+        b"AccessGranted",
+        id(op),
+        id(study),
+        id(consumer),
+        in_response_to_id,
+        emergency,
+        None::<Sha256Bytes>,
+    )
+        .encode();
     let sig = sign(&pair, &message);
     MedMeshLedger::grant_access(
         RuntimeOrigin::signed(0),
@@ -110,8 +121,20 @@ fn grant_access(
         id(study),
         id(consumer),
         in_response_to_id,
+        emergency,
+        None,
         sig,
     )
+}
+
+fn grant_access(
+    custodian: &str,
+    study: &str,
+    consumer: &str,
+    op: &str,
+    in_response_to: Option<&str>,
+) -> DispatchResultCheck {
+    grant_access_emergency(custodian, study, consumer, op, in_response_to, false)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -228,6 +251,53 @@ fn grant_first_happy_path_is_accepted() {
         assert!(register_study("S1", "ORG_C", "P1", "op-reg").is_ok());
         assert!(grant_access("ORG_C", "S1", "ORG_U", "op-grant", None).is_ok());
         assert!(complete_transfer("ORG_C", "ORG_U", "S1", "op-grant", "op-done", true).is_ok());
+    });
+}
+
+#[test]
+fn emergency_grant_access_round_trips_and_completes() {
+    new_test_ext().execute_with(|| {
+        seed_member("ORG_C");
+        seed_member("ORG_U");
+        assert!(register_study("S1", "ORG_C", "P1", "op-reg").is_ok());
+        assert!(grant_access_emergency("ORG_C", "S1", "ORG_U", "op-grant", None, true).is_ok());
+        assert!(complete_transfer("ORG_C", "ORG_U", "S1", "op-grant", "op-done", true).is_ok());
+    });
+}
+
+#[test]
+fn flipping_emergency_after_signing_invalidates_the_signature() {
+    new_test_ext().execute_with(|| {
+        seed_member("ORG_C");
+        seed_member("ORG_U");
+        assert!(register_study("S1", "ORG_C", "P1", "op-reg").is_ok());
+
+        // Sign a message claiming emergency = false, but submit the extrinsic with
+        // emergency = true -- proves the signature actually covers the flag, closing the gap
+        // that let a relayer flip it silently before ADR-0052's pallet fix.
+        let pair = org_keypair("ORG_C");
+        let message = (
+            b"AccessGranted",
+            id("op-grant"),
+            id("S1"),
+            id("ORG_U"),
+            None::<MedMeshId>,
+            false,
+            None::<Sha256Bytes>,
+        )
+            .encode();
+        let sig = sign(&pair, &message);
+        let result = MedMeshLedger::grant_access(
+            RuntimeOrigin::signed(0),
+            id("op-grant"),
+            id("S1"),
+            id("ORG_U"),
+            None,
+            true,
+            None,
+            sig,
+        );
+        assert_err(result, Error::<crate::mock::Test>::InvalidSignature);
     });
 }
 

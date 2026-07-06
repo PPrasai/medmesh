@@ -234,6 +234,37 @@ shipped behavior and ADR-0025 unresolved.
   graceful shutdown, reboots against the same sqlite file, and asserts the row is now `FAILED`
   with `bytes_transferred` untouched and the spool file gone.
 
+#### T1 sub-breakdown: UC-18 emergency/break-glass -- part A (pallet contract fix, ADR-0053)
+
+- **Gap found starting UC-18:** `OnLedgerEventPayload::AccessGranted` (`medmesh-core`) already
+  modeled `emergency: bool` / `reason_for_access_hash: Option<String>` (matching
+  `events.schema.json`), but `pallet-medmesh-ledger`'s `grant_access` extrinsic had no parameter
+  for either -- `medmesh-ledger::submit()`'s `AccessGranted` arm used `..` to silently drop both
+  fields. Every emergency grant would have committed on-chain indistinguishable from an ordinary
+  grant.
+- **Fix (ADR-0053, human-approved before implementing):** `grant_access` gains `emergency: bool`
+  and `reason_for_access_hash: Option<Sha256Bytes>` params, both included in the signed message
+  tuple (so a relayer can't flip `emergency` post-signature) and in `Event::AccessGranted`.
+  `GrantRecord` storage unchanged (no other extrinsic reads either field). `medmesh-ledger`'s
+  `submit()` updated to actually send both instead of dropping them.
+- **Done:** `pallet-medmesh-ledger`'s `emergency_grant_access_round_trips_and_completes` +
+  `flipping_emergency_after_signing_invalidates_the_signature` (in-process pallet tests, 26/26
+  passing); the Docker image (`app/ledger-node/Dockerfile`) rebuilt and the test chain restarted
+  on the new pallet code; `medmesh-ledger/tests/substrate_integration.rs`'s new
+  `emergency_grant_reaches_the_chain_with_the_flag_set` submits a real emergency grant and
+  decodes the finalized block's event to assert `emergency == true` on-chain (passing against the
+  rebuilt chain, alongside the 4 pre-existing live-chain tests with no regression); full
+  `medmesh-node --test '*'` suite re-run against the rebuilt chain, all green.
+- **Also resolved:** ADR-0049 (clock authority for TTLs), needed before UC-18's part B
+  (auto-grant/auto-accept/`emergency_access_ttl_ms` auto-revoke) -- Option A (issuer clock +
+  bounded grace window) confirmed.
+- **Not yet done (part B, next):** application-layer wiring -- an emergency-pull endpoint/flow
+  that actually reads `config.sharing.emergency_auto_release`, auto-grants + auto-accepts
+  (skipping UC-14's accept-gate) when opted in, queues URGENT when not, and auto-revokes via a
+  TTL sweep using ADR-0049's grace window; a post-hoc review record. `transfer_workflows.rs:58`
+  and `ledger_workflows.rs`'s `GrantAccessInput.emergency` currently just plumb a hardcoded/passed
+  `false` through with nothing upstream ever setting it `true` for real.
+
 ### T2 — Operational readiness: health, metrics, audit, diagnostics
 - **Precondition:** T1.
 - **Change:** complete `medmesh-api` read endpoints (`/transfers`, `/audit`, `/organizations`,

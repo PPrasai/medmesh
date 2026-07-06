@@ -182,15 +182,33 @@ impl LedgerPort for SubstrateLedger {
                 base,
                 consumer_org_id,
                 in_response_to,
-                ..
+                emergency,
+                reason_for_access_hash,
             } => {
                 let op = id16(base.operation_id.as_uuid());
                 let study = id16(base.federation_study_id.as_uuid());
                 let consumer = id16(consumer_org_id.as_uuid());
                 let in_response_to_id = in_response_to.map(|o| id16(o.as_uuid()));
-                let message = (b"AccessGranted", op, study, consumer, in_response_to_id).encode();
+                let reason_hash: Option<[u8; 32]> = reason_for_access_hash
+                    .as_deref()
+                    .map(decode_hex_fixed::<32>)
+                    .transpose()?;
+                let message = (
+                    b"AccessGranted",
+                    op,
+                    study,
+                    consumer,
+                    in_response_to_id,
+                    emergency,
+                    reason_hash,
+                )
+                    .encode();
                 let sig = self.sign(&message);
                 let in_response_to_value = match in_response_to_id {
+                    Some(bytes) => Value::unnamed_variant("Some", vec![Value::from_bytes(bytes)]),
+                    None => Value::unnamed_variant("None", vec![]),
+                };
+                let reason_hash_value = match reason_hash {
                     Some(bytes) => Value::unnamed_variant("Some", vec![Value::from_bytes(bytes)]),
                     None => Value::unnamed_variant("None", vec![]),
                 };
@@ -202,6 +220,8 @@ impl LedgerPort for SubstrateLedger {
                         Value::from_bytes(study),
                         Value::from_bytes(consumer),
                         in_response_to_value,
+                        Value::bool(*emergency),
+                        reason_hash_value,
                         Value::from_bytes(sig),
                     ],
                 )

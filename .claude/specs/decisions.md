@@ -10,6 +10,40 @@ ledger spike). These decisions are binding on the specs, contracts, and plans in
 
 ---
 
+## 2026-07-06 — ADR-0053 — `grant_access` extrinsic gains `emergency`/`reason_for_access_hash`, signature covers both
+- Context: starting UC-18 (emergency/break-glass), found `OnLedgerEventPayload::AccessGranted`
+  (`medmesh-core`) already modeled `emergency: bool` and `reason_for_access_hash: Option<String>`
+  (matching `events.schema.json`), but `pallet-medmesh-ledger`'s `grant_access` extrinsic had no
+  parameter for either -- `medmesh-ledger::submit()`'s `AccessGranted` arm used `..` to silently
+  drop both fields when building the extrinsic call. So every emergency grant issued through the
+  real client would have committed on-chain as an ordinary grant, with no way to ever recover
+  that it was actually a break-glass release -- exactly the kind of audit gap UC-18 exists to
+  prevent.
+- Decision (human-approved before implementing, per CLAUDE.md's contract-change guardrail):
+  added `emergency: bool` and `reason_for_access_hash: Option<Sha256Bytes>` params to
+  `grant_access`, included both in the signed message tuple (so a relayer can't flip `emergency`
+  after the custodian signs), and added both to `Event::AccessGranted`. `GrantRecord` storage is
+  unchanged -- no other extrinsic (`revoke_access`, `complete_transfer`) reads either field, so
+  the event log is the audit trail, not a second copy in storage. `medmesh-ledger::submit()`
+  updated to actually send both values instead of dropping them.
+- Why: the event log already declared these fields in the schema and the Rust type; the gap was
+  purely that nothing carried them from the app layer through to the chain. Extending the signed
+  tuple (rather than leaving the flag unsigned) closes the same class of gap ADR-0050 found in
+  `TransferCompleted` -- an unsigned field is a field anyone relaying the extrinsic could tamper
+  with.
+- Rules out: storing `emergency`/`reason_for_access_hash` in `GrantRecord` (no invariant check
+  needs them, would be a second untested copy of what the event already carries); leaving
+  `emergency` unsigned as a bare extrinsic arg (defeats the point of embedding authorization in
+  the signature per ADR-0011).
+- Proven by: `pallet-medmesh-ledger`'s `emergency_grant_access_round_trips_and_completes` and
+  `flipping_emergency_after_signing_invalidates_the_signature` (unit, in-process); a real chain
+  round-trip in `medmesh-ledger/tests/substrate_integration.rs`'s
+  `emergency_grant_reaches_the_chain_with_the_flag_set` (submits a real emergency grant, decodes
+  the finalized block's `AccessGranted` event, asserts `emergency == true` on-chain).
+- Status: accepted
+
+---
+
 ## 2026-07-06 — ADR-0052 — UC-8 crash recovery: conservative terminate-on-restart, no protocol change
 - Context: UC-8 ("node restart mid-workflow recovers cleanly") had zero existing
   implementation — `TransferSessionStorePort::list_in_progress()` existed with a doc comment
@@ -111,27 +145,31 @@ ledger spike). These decisions are binding on the specs, contracts, and plans in
 
 ---
 
-## 2026-07-04 — ADR-0049 — PROPOSED: Clock authority for TTLs (accept / emergency / grant)
+## 2026-07-04 — ADR-0049 — Clock authority for TTLs (accept / emergency / grant): Option A, issuer clock + grace window
 - Context: `sharing.push_accept_ttl_ms`, `sharing.emergency_access_ttl_ms`, and
   `sharing.grant_ttl_ms` all gate time-boxed access, but expiry is evaluated across two
   independently-clocked orgs' nodes (issuer and holder) with no stated authority or skew
-  handling (`CONSOLE_design.md` §10.13).
-- Proposed decision (recommend Option A, **awaiting sign-off**):
-  - **Option A (recommended):** the **issuing node's clock is authoritative** — `expires_at` is
-    already stored as an absolute UTC timestamp at issuance; every node evaluates expiry against
-    its own local clock compared to that timestamp (no sync protocol; NTP hygiene is an
-    operational assumption, not protocol-enforced). A bounded grace window (e.g. min(5 minutes,
-    5% of TTL)) is applied before an EXPIRED decision triggers a *destructive* action
-    (auto-revoke), to absorb ordinary drift.
-  - **Option B:** require NTP-synchronized clocks, no protocol-level grace window — simpler, but
-    a misconfigured node's skew silently causes early/late auto-revokes with no defense.
-  - **Option C:** derive TTL expiry from ledger block height/time instead of wall-clock — removes
-    skew entirely, but the push accept-gate and emergency TTLs are explicitly *local, pre-ledger*
-    decisions (ADR-0025), so this would require re-architecting the accept-gate around the ledger.
-- Why A: no new protocol machinery, matches how `expires_at` is already stored, and a bounded
-  grace window is a well-understood mitigation for ordinary clock drift.
-- Status: **proposed — awaiting sign-off.** Do not implement (no grace window, no skew handling)
-  until an option is chosen.
+  handling (`CONSOLE_design.md` §10.13). Resolved while starting UC-18's emergency
+  auto-revoke, which needs this settled before implementation.
+- Decision (Option A, human-approved 2026-07-06): the **issuing node's clock is
+  authoritative** — `expires_at` is already stored as an absolute UTC timestamp at issuance;
+  every node evaluates expiry against its own local clock compared to that timestamp (no sync
+  protocol; NTP hygiene is an operational assumption, not protocol-enforced). A bounded grace
+  window (`min(5 minutes, 5% of TTL)`) is applied before an EXPIRED decision triggers a
+  *destructive* action (auto-revoke), to absorb ordinary drift.
+- Why: no new protocol machinery, matches how `expires_at` is already stored (UC-14's push
+  accept-gate sweep already works this way, just without an explicit grace window), and a
+  bounded grace window is a well-understood mitigation for ordinary clock drift.
+- Rules out: Option B (require NTP-synchronized clocks, no grace window — a misconfigured
+  node's skew would silently cause early/late auto-revokes with no defense); Option C (derive
+  TTL expiry from ledger block height/time — the push accept-gate and emergency TTLs are
+  explicitly *local, pre-ledger* decisions per ADR-0025, so this would require
+  re-architecting the accept-gate around the ledger).
+- Status: accepted. Applies to UC-18's `emergency_access_ttl_ms` auto-revoke sweep going
+  forward; UC-14's existing `push_accept_ttl_ms` sweep (`spawn_ttl_sweep`,
+  `medmesh-node/src/lib.rs`) predates this grace-window rule and doesn't yet apply it — left
+  as-is since retrofitting it isn't required by any currently-failing test, but a future task
+  should add the same grace window there for consistency.
 
 ## 2026-07-04 — ADR-0048 — PROPOSED: Non-deterministic patient-match safeguards [SAFETY]
 - Context: UC-15's non-deterministic match path (no national ID; operator confirms from

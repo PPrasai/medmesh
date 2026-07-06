@@ -12,6 +12,7 @@ use medmesh_ledger::SubstrateLedger;
 use medmesh_ports::{LedgerError, LedgerPort};
 use parity_scale_codec::Encode;
 use subxt::dynamic::Value;
+use subxt::ext::scale_value::{Composite, Primitive, ValueDef};
 use subxt::{OnlineClient, SubstrateConfig};
 use subxt_signer::sr25519::dev;
 
@@ -222,6 +223,101 @@ async fn full_request_first_lifecycle_against_a_real_ledger_node() {
         .expect("complete_transfer");
 
     assert!(custodian_ledger.is_submitted(done_op).await);
+}
+
+/// ADR-0052: proves `emergency`/`reason_for_access_hash` actually reach the chain -- before
+/// this fix, `SubstrateLedger::submit`'s `AccessGranted` arm silently dropped both fields, so
+/// no on-ledger event ever showed emergency=true even though the Rust type carried it.
+#[tokio::test]
+async fn emergency_grant_reaches_the_chain_with_the_flag_set() {
+    let Some(url) = ledger_url() else {
+        eprintln!("skipping: MEDMESH_TEST_LEDGER_WS_URL not set");
+        return;
+    };
+
+    let client = OnlineClient::<SubstrateConfig>::from_url(&url)
+        .await
+        .expect("connect to real ledger node");
+
+    let custodian_org = OrganizationId::new_v4();
+    let custodian_key = SigningKey::from_bytes(&rand::random::<[u8; 32]>());
+    seed_member(
+        &client,
+        custodian_org.as_uuid(),
+        custodian_key.verifying_key().to_bytes(),
+    )
+    .await;
+
+    let consumer_org = OrganizationId::new_v4();
+    seed_member(
+        &client,
+        consumer_org.as_uuid(),
+        SigningKey::from_bytes(&rand::random::<[u8; 32]>())
+            .verifying_key()
+            .to_bytes(),
+    )
+    .await;
+
+    let custodian_ledger = SubstrateLedger::connect(&url, custodian_key.clone())
+        .await
+        .expect("custodian adapter");
+
+    let study_id = FederationStudyId::new_v4();
+    let patient_id = FederationPatientId::new_v4();
+    let reg_op = OperationId::new_v4();
+    custodian_ledger
+        .submit(OnLedgerEventPayload::StudyRegistered {
+            base: base_event(reg_op, study_id, custodian_org),
+            federation_patient_id: patient_id,
+        })
+        .await
+        .expect("register_study");
+
+    let grant_op = OperationId::new_v4();
+    let reason_hash = hex_encode(&[3u8; 32]);
+    custodian_ledger
+        .submit(OnLedgerEventPayload::AccessGranted {
+            base: base_event(grant_op, study_id, custodian_org),
+            consumer_org_id: consumer_org,
+            in_response_to: None,
+            emergency: true,
+            reason_for_access_hash: Some(reason_hash),
+        })
+        .await
+        .expect("grant_access");
+
+    // Poll for the finalized block and decode its events -- proves the flag actually landed
+    // on-chain, not just that submit() didn't error.
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(60);
+    let emergency_field = loop {
+        let block_hash = custodian_ledger
+            .finalized_block_hash()
+            .await
+            .expect("finalized_block_hash");
+        let decoded = custodian_ledger
+            .medmesh_events_in_block(&block_hash)
+            .await
+            .expect("medmesh_events_in_block");
+        if let Some(event) = decoded.iter().find(|e| e.variant_name == "AccessGranted") {
+            let Composite::Named(fields) = &event.fields else {
+                panic!(
+                    "expected AccessGranted's fields to be named, got: {:?}",
+                    event.fields
+                );
+            };
+            if let Some((_, value)) = fields.iter().find(|(name, _)| name == "emergency") {
+                break value.value.clone();
+            }
+        }
+        if tokio::time::Instant::now() >= deadline {
+            panic!("timed out waiting for a finalized AccessGranted event");
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+    };
+    assert!(
+        matches!(emergency_field, ValueDef::Primitive(Primitive::Bool(true))),
+        "expected AccessGranted.emergency == true on-chain, got: {emergency_field:?}"
+    );
 }
 
 fn hex_encode(bytes: &[u8]) -> String {

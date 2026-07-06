@@ -153,6 +153,11 @@ pub mod pallet {
             custodian_org_id: MedMeshId,
             consumer_org_id: MedMeshId,
             in_response_to: Option<MedMeshId>,
+            /// Break-glass grant (ADR-0028); on-ledger so an emergency release is always visible
+            /// in history.
+            emergency: bool,
+            /// Optional hash of the local reason-for-access record (ADR-0029).
+            reason_for_access_hash: Option<Sha256Bytes>,
         },
         TransferCompleted {
             operation_id: MedMeshId,
@@ -374,6 +379,8 @@ pub mod pallet {
             federation_study_id: MedMeshId,
             consumer_org_id: MedMeshId,
             in_response_to: Option<MedMeshId>,
+            emergency: bool,
+            reason_for_access_hash: Option<Sha256Bytes>,
             writer_signature: SignatureBytes,
         ) -> DispatchResult {
             ensure_signed(origin)?;
@@ -390,6 +397,8 @@ pub mod pallet {
                 federation_study_id,
                 consumer_org_id,
                 in_response_to,
+                emergency,
+                reason_for_access_hash,
             )
                 .encode();
             Self::verify_org_signature(custodian_org_id, &message, &writer_signature)?;
@@ -411,6 +420,8 @@ pub mod pallet {
                 custodian_org_id,
                 consumer_org_id,
                 in_response_to,
+                emergency,
+                reason_for_access_hash,
             });
             Ok(())
         }
