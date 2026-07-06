@@ -11,12 +11,22 @@ use medmesh_core::{FederationStudyId, NodeId, OperationId};
 use medmesh_ports::{GrantPushError, GrantPushPort, PacsPort, StudyStorePort, TransportPort};
 use parity_scale_codec::Encode;
 
-use crate::dispatch::DispatchContext;
+use medmesh_transport::Libp2pTransport;
 
+use crate::dispatch::{PendingProposal, PendingProposals};
+
+/// Holds the individual pieces it needs from the node's identity/transport rather than a full
+/// `DispatchContext` -- `DispatchContext` now carries a `grant_push: Arc<dyn GrantPushPort>`
+/// field (UC-18's emergency auto-release), so `GrantPusher` depending on the whole
+/// `DispatchContext` would be circular: `bootstrap` couldn't finish building either without the
+/// other already existing.
 pub struct GrantPusher {
     pub pacs: Arc<dyn PacsPort>,
     pub studies: Arc<dyn StudyStorePort>,
-    pub dispatch: DispatchContext,
+    pub transport: Arc<Libp2pTransport>,
+    pub node_secret_key: Arc<[u8; 32]>,
+    pub own_node_id: NodeId,
+    pub pending_proposals: PendingProposals,
     /// Proposed chunk size for a freshly built proposal (`config.schema.json`
     /// `transport_limits.chunk_size_max_bytes` is a reasonable default -- the Consumer clamps
     /// it into its own bounds via `negotiate_chunk_size` regardless).
@@ -54,20 +64,24 @@ impl GrantPushPort for GrantPusher {
         .await
         .map_err(|e| GrantPushError::Session(e.to_string()))?;
 
-        self.dispatch
-            .remember_sent_proposal(proposal.clone(), spool_path.to_string_lossy().to_string());
+        self.pending_proposals.lock().unwrap().insert(
+            grant_operation_id,
+            PendingProposal {
+                proposal: proposal.clone(),
+                spool_path: spool_path.to_string_lossy().to_string(),
+            },
+        );
 
         let envelope = medmesh_application::build_signed_envelope(
-            self.dispatch.node_secret_key.as_ref(),
-            self.dispatch.own_node_id,
+            self.node_secret_key.as_ref(),
+            self.own_node_id,
             "TransferSessionProposal",
             OperationId::new_v4(),
             proposal.encode(),
         )
         .map_err(|e| GrantPushError::Session(e.to_string()))?;
 
-        self.dispatch
-            .transport
+        self.transport
             .send(consumer_node_id, envelope.encode())
             .await
             .map_err(|e| GrantPushError::Session(e.to_string()))?;

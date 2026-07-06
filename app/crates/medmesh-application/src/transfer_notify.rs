@@ -67,8 +67,10 @@ pub fn build_signed_envelope(
 /// Builds, signs, and sends a `RequestTransfer` envelope to the custodian's node: a best-effort
 /// heads-up so `GET /access-requests` shows it immediately instead of waiting on ledger sync.
 /// Payload mirrors the `TransferRequested` event it accompanies (same `operation_id`, matched
-/// by `medmesh-node`'s inbound dispatcher) -- `federation_study_id` + `consumer_org_id`,
-/// SCALE-encoded.
+/// by `medmesh-node`'s inbound dispatcher) -- `federation_study_id` + `consumer_org_id`, plus
+/// `emergency`/`reason_for_access` (UC-18) so the Custodian's dispatch can decide whether to
+/// auto-release, SCALE-encoded.
+#[allow(clippy::too_many_arguments)]
 pub async fn notify_request_transfer(
     transport: &dyn TransportPort,
     node_secret_key: &[u8],
@@ -77,8 +79,16 @@ pub async fn notify_request_transfer(
     operation_id: OperationId,
     federation_study_id: FederationStudyId,
     consumer_org_id: OrganizationId,
+    emergency: bool,
+    reason_for_access: Option<String>,
 ) -> Result<(), NotifyError> {
-    let payload = (federation_study_id, consumer_org_id).encode();
+    let payload = (
+        federation_study_id,
+        consumer_org_id,
+        emergency,
+        reason_for_access,
+    )
+        .encode();
     let envelope = build_signed_envelope(
         node_secret_key,
         sender_node_id,

@@ -258,12 +258,56 @@ shipped behavior and ADR-0025 unresolved.
 - **Also resolved:** ADR-0049 (clock authority for TTLs), needed before UC-18's part B
   (auto-grant/auto-accept/`emergency_access_ttl_ms` auto-revoke) -- Option A (issuer clock +
   bounded grace window) confirmed.
-- **Not yet done (part B, next):** application-layer wiring -- an emergency-pull endpoint/flow
-  that actually reads `config.sharing.emergency_auto_release`, auto-grants + auto-accepts
-  (skipping UC-14's accept-gate) when opted in, queues URGENT when not, and auto-revokes via a
-  TTL sweep using ADR-0049's grace window; a post-hoc review record. `transfer_workflows.rs:58`
-  and `ledger_workflows.rs`'s `GrantAccessInput.emergency` currently just plumb a hardcoded/passed
-  `false` through with nothing upstream ever setting it `true` for real.
+#### T1 sub-breakdown: UC-18 emergency/break-glass -- part B (app-layer auto-release)
+
+- **Entry point:** `POST /transfers`'s `RequestTransferInputDto` gains `emergency: bool`
+  (default false); when true, `reason_for_access` is mandatory (400 otherwise) -- the "mandatory
+  structured justification" UC-18's Flow requires. Threaded through the OUTBOUND `access_requests`
+  row (previously hardcoded `emergency: false`) and into `notify_request_transfer`'s payload
+  (extended from `(study, consumer_org)` to `(study, consumer_org, emergency,
+  reason_for_access)`).
+- **Auto-release:** `handle_request_transfer_notification` (`medmesh-application`) now returns the
+  created `AccessRequestRow` (previously `()`), so `medmesh-node/src/dispatch.rs`'s `RequestTransfer`
+  handler can inspect it. When `row.emergency && ctx.emergency_auto_release`,
+  `auto_release_emergency_grant` runs the same `grant_access` + local `GrantRow` + `grant_push`
+  auto-push sequence a manual `POST /studies/{id}/grants` pull triggers -- no operator action.
+  `reason_for_access_hash` is computed (SHA-256 hex) only when `config.sharing.
+  reason_for_access_ledger_hash` is set, matching ADR-0029's "off by default".
+  Best-effort/logged like every other auto-action in this milestone (task f's auto-push, UC-9's
+  outbox pattern) -- a failure here never wedges the dispatch coordinator's event loop.
+- **Not-emergency / not-opted-in path is unchanged:** the INBOUND `access_requests` row is still
+  created and visible in `GET /access-requests` with `emergency`/`reason_for_access` populated --
+  satisfies "queued flagged URGENT for manual operator action" (no new `access_requests.status`
+  value needed; `emergency: true` + `status: PENDING` already conveys it).
+- **Circular-dependency fix (incidental, forced by adding `grant_push` to `DispatchContext`):**
+  `GrantPusher` previously held a whole `DispatchContext`, which would have made `DispatchContext`
+  and `GrantPusher` unable to construct each other once `DispatchContext` itself needed a
+  `grant_push` field. `GrantPusher` now holds only the specific `Arc`s it needs (`transport`,
+  `node_secret_key`, `own_node_id`, and a new `PendingProposals` type alias shared with
+  `DispatchContext`, both constructed by `bootstrap` before either). `handle_accept_transfer`
+  (UC-14) simplified to call `ctx.grant_push` directly instead of constructing its own ad-hoc
+  `GrantPusher`.
+- **Deferred (per human sign-off):** the mandatory post-hoc review record UC-18's Flow also calls
+  for -- no `AuditPort`/audit_log exists yet (T2's job); a `tracing::warn!` at auto-release time is
+  the only record until that lands. Auto-revoke via `emergency_access_ttl_ms` (ADR-0049's grace
+  window) is not yet wired -- no background sweep reads that config field yet, analogous to
+  `spawn_ttl_sweep` but for emergency grants; left for a follow-up task since it's a distinct
+  acceptance concern (time-boxed auto-revoke) from "auto-release happens" (this task's scope).
+- **Done:** `medmesh-application/tests/transfer_workflows.rs`'s updated
+  `request_transfer_notification_records_an_inbound_access_request` (asserts `emergency`/
+  `reason_for_access` round-trip false/None) + new
+  `request_transfer_notification_carries_emergency_and_reason_through` (true/Some case); new
+  `medmesh-node/tests/emergency_auto_release.rs`'s
+  `emergency_request_auto_releases_with_no_operator_grant_call` -- two real nodes, Custodian with
+  `emergency_auto_release: true`, Consumer POSTs an emergency `/transfers` with a justification,
+  no `POST /grants` call anywhere in the test; asserts a local `access_grants` row appears with
+  `emergency = 1`, the transfer completes end-to-end on both sides, and the finalized
+  `AccessGranted` ledger event's `emergency` field decodes to `true` (proving ADR-0053's pallet
+  fix through real two-node wiring, not just the direct-submit test in `medmesh-ledger`). Passed
+  twice consecutively against the live rebuilt chain; full `medmesh-node --test '*'` suite
+  re-run with no regressions (one unrelated pre-existing flake reproduced and confirmed: parallel
+  `sudo(set_member)` tx-pool nonce contention across test binaries, passes cleanly alone -- not a
+  regression from this change).
 
 ### T2 — Operational readiness: health, metrics, audit, diagnostics
 - **Precondition:** T1.

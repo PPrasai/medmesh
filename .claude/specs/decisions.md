@@ -10,6 +10,33 @@ ledger spike). These decisions are binding on the specs, contracts, and plans in
 
 ---
 
+## 2026-07-06 — ADR-0054 — UC-18 app-layer auto-release: entry point, scope, and what's deferred
+- Context: ADR-0053 closed the pallet-level gap (emergency reaches the chain); this decision
+  covers the application-layer half -- how an emergency request actually triggers an auto-grant
+  with no operator action, per UC-18's Flow.
+- Decision (human-approved before implementing):
+  - **Entry point:** `emergency: bool` + a required `reason_for_access` added to `POST
+    /transfers`'s existing DTO (not a new dedicated endpoint) -- reuses the existing
+    `TransferRequested` -> `RequestTransfer` P2P notification path rather than duplicating it.
+  - **Trigger:** the Custodian's dispatch coordinator (`medmesh-node/src/dispatch.rs`), not the
+    admin API, decides whether to auto-release -- it's the side that receives the inbound
+    `RequestTransfer` notification and holds `config.sharing.emergency_auto_release`.
+  - **Deferred, per explicit sign-off:** the mandatory post-hoc review record (no `AuditPort`
+    exists yet, T2's job) -- a `tracing::warn!` is the only record until then. Auto-revoke via
+    `emergency_access_ttl_ms` is also not wired in this task -- a distinct acceptance concern
+    (time-boxed revocation) from "auto-release happens without an operator," left for a
+    follow-up that reuses `spawn_ttl_sweep`'s pattern with ADR-0049's grace window.
+- Why: keeps the change surface to exactly "make an already-modeled flag actually do something,"
+  matching how `POST /grants` already accepted an operator-supplied `emergency`/
+  `reason_for_access_hash` before this task -- the gap was purely that nothing ever set
+  `emergency: true` without an operator manually doing so via that endpoint.
+- Rules out: a separate `POST /emergency-pulls` endpoint (duplicates most of `POST /transfers`'s
+  logic for no real benefit); building a minimal audit table ahead of T2's general `AuditPort`
+  (would be redone, not reused, once T2 lands).
+- Status: accepted
+
+---
+
 ## 2026-07-06 — ADR-0053 — `grant_access` extrinsic gains `emergency`/`reason_for_access_hash`, signature covers both
 - Context: starting UC-18 (emergency/break-glass), found `OnLedgerEventPayload::AccessGranted`
   (`medmesh-core`) already modeled `emergency: bool` and `reason_for_access_hash: Option<String>`

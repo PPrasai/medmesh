@@ -10,11 +10,14 @@
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
-use medmesh_core::{CustodianAccessState, FederationStudyId, NodeId, OperationId, OrganizationId};
+use medmesh_core::{
+    CustodianAccessState, FederationStudyId, GrantStatus, NodeId, OperationId, OrganizationId,
+};
 use medmesh_ports::{
-    AccessRequestStorePort, GrantStorePort, IdempotencyStorePort, InboundShareStorePort,
-    LedgerPort, OutboxPort, PacsPort, PeerCachePort, ReplayGuardPort, StudyStorePort, TransferPort,
-    TransferSessionStorePort, TransportEvent, TransportPort,
+    AccessRequestRow, AccessRequestStorePort, GrantPushPort, GrantRow, GrantStorePort,
+    IdempotencyStorePort, InboundShareStorePort, LedgerPort, OutboxPort, PacsPort, PeerCachePort,
+    ReplayGuardPort, StudyStorePort, TransferPort, TransferSessionStorePort, TransportEvent,
+    TransportPort,
 };
 use medmesh_protocol::{
     decode_hex, Envelope, TransferReceipt, TransferSessionAccept, TransferSessionProposal,
@@ -29,10 +32,17 @@ use parity_scale_codec::{Decode, Encode};
 /// negotiation (the study export is re-triggerable by the operator); full crash-recovery of an
 /// in-flight *negotiation* -- as opposed to an in-flight *transfer*, which `transfer_sessions`
 /// already survives via M6 T3 -- is a known limitation tracked for UC-8, out of scope for M8 T1.
-struct PendingProposal {
-    proposal: TransferSessionProposal,
-    spool_path: String,
+pub struct PendingProposal {
+    pub proposal: TransferSessionProposal,
+    pub spool_path: String,
 }
+
+/// Shared with `GrantPusher` (`grant_push.rs`): constructed once by `bootstrap` so both the
+/// dispatch coordinator and the grant-push auto-push path record into the same map, without
+/// `GrantPusher` needing a full `DispatchContext` (which would need `GrantPusher` itself to
+/// build its own `grant_push` field -- a real circular dependency, since UC-18's emergency
+/// auto-release now needs `grant_push` on `DispatchContext`).
+pub type PendingProposals = Arc<Mutex<HashMap<OperationId, PendingProposal>>>;
 
 /// Everything the coordinator needs, gathered by `medmesh_node::bootstrap`. Cheap to `Clone`
 /// (every field is an `Arc`), so the coordinator's spawned task owns an independent copy.
@@ -68,6 +78,16 @@ pub struct DispatchContext {
     /// grant-first `AccessGranted` notification creates a `PENDING_ACCEPT` row here instead of
     /// streaming immediately (ADR-0025).
     pub inbound_shares: Arc<dyn InboundShareStorePort>,
+    /// Used only for UC-18's emergency auto-release: the same auto-push a manual `POST
+    /// /studies/{id}/grants` pull uses (task f), triggered here instead by an inbound emergency
+    /// `RequestTransfer` when `emergency_auto_release` is opted in.
+    pub grant_push: Arc<dyn GrantPushPort>,
+    /// `sharing.emergency_auto_release` (ADR-0028/UC-18): an inbound emergency request
+    /// auto-grants + auto-pushes immediately instead of waiting for an operator's manual grant.
+    pub emergency_auto_release: bool,
+    /// `sharing.reason_for_access_ledger_hash` (ADR-0029): whether an emergency auto-release
+    /// hashes the local `reason_for_access` onto `AccessGranted.reason_for_access_hash`.
+    pub reason_for_access_ledger_hash: bool,
     pub own_org_id: OrganizationId,
     pub own_node_id: NodeId,
     pub node_secret_key: Arc<[u8; 32]>,
@@ -78,11 +98,13 @@ pub struct DispatchContext {
     pub chunk_min: u32,
     pub chunk_max: u32,
     pub spool_dir: String,
-    pending_proposals: Arc<Mutex<HashMap<OperationId, PendingProposal>>>,
+    pending_proposals: PendingProposals,
 }
 
 impl DispatchContext {
-    /// `pending_proposals` starts empty; every field the caller supplies is already wired by
+    /// `pending_proposals` is constructed by `bootstrap` (before this call, so it can also be
+    /// handed to `GrantPusher` -- see `PendingProposals`'s doc comment for why) and passed in
+    /// rather than created fresh here; every other field the caller supplies is already wired by
     /// `bootstrap`.
     #[allow(clippy::too_many_arguments)]
     pub fn new(
@@ -99,6 +121,9 @@ impl DispatchContext {
         pacs: Arc<dyn PacsPort>,
         grants: Arc<dyn GrantStorePort>,
         inbound_shares: Arc<dyn InboundShareStorePort>,
+        grant_push: Arc<dyn GrantPushPort>,
+        emergency_auto_release: bool,
+        reason_for_access_ledger_hash: bool,
         own_org_id: OrganizationId,
         own_node_id: NodeId,
         node_secret_key: Arc<[u8; 32]>,
@@ -106,6 +131,7 @@ impl DispatchContext {
         chunk_min: u32,
         chunk_max: u32,
         spool_dir: String,
+        pending_proposals: PendingProposals,
     ) -> Self {
         Self {
             db,
@@ -121,6 +147,9 @@ impl DispatchContext {
             pacs,
             grants,
             inbound_shares,
+            grant_push,
+            emergency_auto_release,
+            reason_for_access_ledger_hash,
             own_org_id,
             own_node_id,
             node_secret_key,
@@ -128,20 +157,8 @@ impl DispatchContext {
             chunk_min,
             chunk_max,
             spool_dir,
-            pending_proposals: Arc::new(Mutex::new(HashMap::new())),
+            pending_proposals,
         }
-    }
-
-    /// Records a proposal this node just sent as Custodian (task f's `grant_access` auto-push),
-    /// so the matching `TransferSessionAccept` can be correlated back to it once it arrives.
-    pub fn remember_sent_proposal(&self, proposal: TransferSessionProposal, spool_path: String) {
-        self.pending_proposals.lock().unwrap().insert(
-            proposal.grant_operation_id,
-            PendingProposal {
-                proposal,
-                spool_path,
-            },
-        );
     }
 }
 
@@ -230,12 +247,15 @@ async fn handle_envelope(
 
     match envelope.message_type.as_str() {
         "RequestTransfer" => {
-            medmesh_application::handle_request_transfer_notification(
+            let request = medmesh_application::handle_request_transfer_notification(
                 ctx.access_requests.as_ref(),
                 envelope.operation_id,
                 &envelope.payload,
             )
             .await?;
+            if request.emergency && ctx.emergency_auto_release {
+                auto_release_emergency_grant(ctx, from, &request).await;
+            }
         }
         "TransferSessionProposal" => {
             handle_transfer_session_proposal(ctx, from, &envelope.payload).await?;
@@ -267,6 +287,102 @@ async fn handle_envelope(
         }
     }
     Ok(())
+}
+
+/// UC-18: an inbound emergency `RequestTransfer` with `sharing.emergency_auto_release` opted in
+/// auto-grants and auto-pushes immediately, bypassing the normal wait for an operator's manual
+/// `POST /studies/{id}/grants`. Best-effort like the manual pull's own auto-push (task f) -- logs
+/// and returns rather than propagating, so a failure here never takes down the dispatch
+/// coordinator's event loop. The mandatory post-hoc review record UC-18 also calls for is
+/// deferred (no `AuditPort`/audit_log exists yet, T2's job); the `tracing::warn!` below is the
+/// only record of this release until that lands.
+async fn auto_release_emergency_grant(
+    ctx: &DispatchContext,
+    consumer_node_id: NodeId,
+    request: &AccessRequestRow,
+) {
+    let Some(federation_study_id) = request.federation_study_id else {
+        tracing::error!(
+            request_id = %request.request_id.as_uuid(),
+            "emergency auto-release: request has no federation_study_id, cannot grant"
+        );
+        return;
+    };
+
+    let grant_operation_id = OperationId::new_v4();
+    let reason_for_access_hash = if ctx.reason_for_access_ledger_hash {
+        request.reason_for_access.as_deref().map(sha256_hex)
+    } else {
+        None
+    };
+
+    if let Err(e) = medmesh_application::grant_access(
+        ctx.ledger.as_ref(),
+        ctx.outbox.as_ref(),
+        CustodianAccessState::NotShared,
+        medmesh_application::GrantAccessInput {
+            operation_id: grant_operation_id,
+            federation_study_id,
+            custodian_org_id: ctx.own_org_id,
+            consumer_org_id: request.counterparty_org_id,
+            in_response_to: Some(request.request_id),
+            emergency: true,
+            reason_for_access_hash,
+        },
+    )
+    .await
+    {
+        tracing::error!(
+            error = %e,
+            request_id = %request.request_id.as_uuid(),
+            "emergency auto-release: grant_access failed"
+        );
+        return;
+    }
+
+    if let Err(e) = ctx
+        .grants
+        .create(GrantRow {
+            grant_id: grant_operation_id,
+            federation_study_id,
+            from_org: ctx.own_org_id,
+            to_org: request.counterparty_org_id,
+            in_response_to: Some(request.request_id),
+            status: GrantStatus::Active,
+            granted_at: chrono::Utc::now().to_rfc3339(),
+            emergency: true,
+            consumer_node_id: Some(consumer_node_id),
+        })
+        .await
+    {
+        tracing::error!(error = %e, "emergency auto-release: failed to persist local grant record");
+        return;
+    }
+
+    tracing::warn!(
+        federation_study_id = %federation_study_id.as_uuid(),
+        grant_operation_id = %grant_operation_id.as_uuid(),
+        %consumer_node_id,
+        "emergency access auto-released (break-glass, ADR-0028/UC-18) -- pending post-hoc review"
+    );
+
+    if let Err(e) = ctx
+        .grant_push
+        .push_transfer(federation_study_id, grant_operation_id, consumer_node_id)
+        .await
+    {
+        tracing::error!(
+            error = %e,
+            "emergency auto-release: failed to auto-push the transfer session proposal"
+        );
+    }
+}
+
+fn sha256_hex(s: &str) -> String {
+    use sha2::{Digest, Sha256};
+    let mut hasher = Sha256::new();
+    hasher.update(s.as_bytes());
+    format!("{:x}", hasher.finalize())
 }
 
 /// Consumer side: a Custodian just proposed a transfer. Negotiate it, persist the inbound
@@ -655,20 +771,14 @@ async fn handle_accept_transfer(
         anyhow::anyhow!("grant {grant_operation_id} has no recorded consumer_node_id")
     })?;
 
-    let pusher = crate::GrantPusher {
-        pacs: ctx.pacs.clone(),
-        studies: ctx.studies.clone(),
-        dispatch: ctx.clone(),
-        proposed_chunk_size_bytes: ctx.chunk_max,
-    };
-    medmesh_ports::GrantPushPort::push_transfer(
-        &pusher,
-        grant.federation_study_id,
-        grant_operation_id,
-        consumer_node_id,
-    )
-    .await
-    .map_err(|e| anyhow::anyhow!("push_transfer failed after accept: {e}"))?;
+    ctx.grant_push
+        .push_transfer(
+            grant.federation_study_id,
+            grant_operation_id,
+            consumer_node_id,
+        )
+        .await
+        .map_err(|e| anyhow::anyhow!("push_transfer failed after accept: {e}"))?;
 
     tracing::info!(%from, %grant_operation_id, "accepted push -- transfer session proposed");
     Ok(())

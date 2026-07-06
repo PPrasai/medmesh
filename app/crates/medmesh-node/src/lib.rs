@@ -217,6 +217,22 @@ pub async fn bootstrap(config: &RawConfig) -> anyhow::Result<BootedNode> {
         Arc::new(medmesh_storage::SqliteInboundShareStore::new(db.clone()));
     let pacs = build_pacs_port(config)?;
 
+    // Constructed before `DispatchContext` and shared with `GrantPusher` directly (not via a
+    // full `DispatchContext`) to avoid a circular dependency: `DispatchContext` now carries a
+    // `grant_push` field (UC-18's emergency auto-release), so `GrantPusher` depending on the
+    // whole `DispatchContext` would mean neither could finish building without the other.
+    let pending_proposals: dispatch::PendingProposals =
+        Arc::new(std::sync::Mutex::new(std::collections::HashMap::new()));
+    let grant_push: Arc<dyn medmesh_ports::GrantPushPort> = Arc::new(GrantPusher {
+        pacs: pacs.clone(),
+        studies: studies.clone(),
+        transport: transport.clone(),
+        node_secret_key: node_secret_key.clone(),
+        own_node_id: config.node_identity.node_id,
+        pending_proposals: pending_proposals.clone(),
+        proposed_chunk_size_bytes: config.transport_limits.chunk_size_max_bytes,
+    });
+
     let dispatch_ctx = DispatchContext::new(
         db.clone(),
         transport.clone(),
@@ -231,6 +247,9 @@ pub async fn bootstrap(config: &RawConfig) -> anyhow::Result<BootedNode> {
         pacs.clone(),
         grants.clone(),
         inbound_shares.clone(),
+        grant_push.clone(),
+        config.sharing.emergency_auto_release,
+        config.sharing.reason_for_access_ledger_hash,
         config.node_identity.organization_id,
         config.node_identity.node_id,
         node_secret_key.clone(),
@@ -238,6 +257,7 @@ pub async fn bootstrap(config: &RawConfig) -> anyhow::Result<BootedNode> {
         config.transport_limits.chunk_size_min_bytes,
         config.transport_limits.chunk_size_max_bytes,
         config.transport_limits.spool_directory_path.clone(),
+        pending_proposals,
     );
     dispatch::spawn_dispatch_coordinator(dispatch_ctx.clone());
     spawn_ttl_sweep(
@@ -246,13 +266,6 @@ pub async fn bootstrap(config: &RawConfig) -> anyhow::Result<BootedNode> {
         node_secret_key.clone(),
         config.node_identity.node_id,
     );
-
-    let grant_push: Arc<dyn medmesh_ports::GrantPushPort> = Arc::new(GrantPusher {
-        pacs: pacs.clone(),
-        studies: studies.clone(),
-        dispatch: dispatch_ctx.clone(),
-        proposed_chunk_size_bytes: config.transport_limits.chunk_size_max_bytes,
-    });
 
     let admin_state = medmesh_api::AdminState {
         ledger,

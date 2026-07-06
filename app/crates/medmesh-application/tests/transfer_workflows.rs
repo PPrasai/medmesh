@@ -51,11 +51,12 @@ async fn request_transfer_notification_records_an_inbound_access_request() {
     seed_org(&pool, consumer_org).await;
     let study_id = FederationStudyId::new_v4();
     let request_id = OperationId::new_v4();
-    let payload = (study_id, consumer_org).encode();
+    let payload = (study_id, consumer_org, false, None::<String>).encode();
 
-    handle_request_transfer_notification(&store, request_id, &payload)
+    let returned = handle_request_transfer_notification(&store, request_id, &payload)
         .await
         .expect("handler succeeds");
+    assert!(!returned.emergency);
 
     let row = store
         .get(request_id)
@@ -66,6 +67,38 @@ async fn request_transfer_notification_records_an_inbound_access_request() {
     assert_eq!(row.federation_study_id, Some(study_id));
     assert_eq!(row.counterparty_org_id, consumer_org);
     assert_eq!(row.status, medmesh_core::AccessRequestStatus::Pending);
+    assert!(!row.emergency);
+
+    pool.close().await;
+    let _ = std::fs::remove_file(&path);
+}
+
+#[tokio::test]
+async fn request_transfer_notification_carries_emergency_and_reason_through() {
+    let path = temp_db_path("request_transfer_emergency");
+    let pool = init_db(path.to_str().unwrap()).await.expect("init_db");
+    let store = SqliteAccessRequestStore::new(pool.clone());
+
+    let consumer_org = OrganizationId::new_v4();
+    seed_org(&pool, consumer_org).await;
+    let study_id = FederationStudyId::new_v4();
+    let request_id = OperationId::new_v4();
+    let payload = (
+        study_id,
+        consumer_org,
+        true,
+        Some("trauma, unresponsive patient".to_string()),
+    )
+        .encode();
+
+    let returned = handle_request_transfer_notification(&store, request_id, &payload)
+        .await
+        .expect("handler succeeds");
+    assert!(returned.emergency);
+    assert_eq!(
+        returned.reason_for_access.as_deref(),
+        Some("trauma, unresponsive patient")
+    );
 
     pool.close().await;
     let _ = std::fs::remove_file(&path);

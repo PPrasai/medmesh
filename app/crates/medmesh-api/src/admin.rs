@@ -482,6 +482,10 @@ struct RequestTransferInputDto {
     custodian_node_id: Uuid,
     #[serde(default)]
     reason_for_access: Option<String>,
+    /// Emergency/break-glass pull (UC-18); requires `reason_for_access` (a mandatory structured
+    /// justification per the use case, enforced below).
+    #[serde(default)]
+    emergency: bool,
 }
 
 #[derive(Debug, Serialize)]
@@ -541,6 +545,14 @@ async fn post_transfers(
     Json(input): Json<RequestTransferInputDto>,
 ) -> Result<(StatusCode, Json<AccessRequestDto>), (StatusCode, Json<ErrorDto>)> {
     check_auth(&headers, &state.admin_token)?;
+    if input.emergency && input.reason_for_access.is_none() {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            Json(ErrorDto {
+                error: "reason_for_access is mandatory for an emergency request".to_string(),
+            }),
+        ));
+    }
 
     let operation_id = OperationId::new_v4();
     let federation_study_id = FederationStudyId::from(input.federation_study_id);
@@ -564,8 +576,8 @@ async fn post_transfers(
         federation_patient_id: None,
         federation_study_id: Some(federation_study_id),
         counterparty_org_id: OrganizationId::from(input.custodian_org_id),
-        reason_for_access: input.reason_for_access,
-        emergency: false,
+        reason_for_access: input.reason_for_access.clone(),
+        emergency: input.emergency,
         status: medmesh_core::AccessRequestStatus::Pending,
         requested_by_user: acting_user(&headers),
     };
@@ -583,6 +595,8 @@ async fn post_transfers(
         operation_id,
         federation_study_id,
         state.own_org_id,
+        input.emergency,
+        input.reason_for_access,
     )
     .await
     {
