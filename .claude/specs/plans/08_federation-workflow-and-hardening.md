@@ -211,6 +211,29 @@ shipped behavior and ADR-0025 unresolved.
   integrity_hash vectors + an integration test injecting a corrupted payload"), so left for a
   future task rather than expanding this one's scope.
 
+#### T1 sub-breakdown: UC-7 (replay/duplicate rejection) and UC-8 (crash recovery)
+
+- **UC-7 (replayed/stale/duplicate messages are rejected).** No new work: `handle_inbound`
+  (`medmesh-application/src/inbound.rs`) — verify signature -> replay-check -> idempotency-check
+  -> execute-once -> record — is the exact function `medmesh-node/src/dispatch.rs`'s
+  `handle_envelope` calls for every real inbound P2P envelope, and
+  `medmesh-application/tests/inbound_seam.rs` (pre-existing, M3 T4) already proves it against
+  real (not mocked) `SqliteReplayGuard`/`SqliteIdempotencyStore`: forged signatures, stale
+  sequence numbers, duplicate message ids, and repeated operation ids (effect-count-stays-1)
+  are all covered end-to-end. UC-7's acceptance bar was already met before this milestone.
+- **UC-8 (node restart mid-workflow recovers cleanly) — conservative scope, ADR-0052.**
+  `recover_interrupted_sessions` (`medmesh-node/src/lib.rs`) runs on every `bootstrap()`, before
+  the dispatch coordinator starts: lists every `transfer_sessions` row still
+  `PENDING`/`IN_PROGRESS` (`TransferSessionStorePort::list_in_progress()`, already built,
+  previously unused), marks each `FAILED`, and deletes its `spool_path` file from disk
+  (best-effort; a missing file isn't an error). No protocol/wire change, no new
+  `TransferStatus` variant, no `workflow_instances` reconciliation (confirmed unused by the
+  real boot/dispatch path — see ADR-0052). **Done:** proven by
+  `medmesh-node/tests/crash_recovery.rs` — boots a node, plants an `IN_PROGRESS` session row +
+  a partial spool file exactly as a `SIGKILL` would leave them, abandons that node without a
+  graceful shutdown, reboots against the same sqlite file, and asserts the row is now `FAILED`
+  with `bytes_transferred` untouched and the spool file gone.
+
 ### T2 — Operational readiness: health, metrics, audit, diagnostics
 - **Precondition:** T1.
 - **Change:** complete `medmesh-api` read endpoints (`/transfers`, `/audit`, `/organizations`,

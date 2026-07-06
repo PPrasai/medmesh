@@ -17,9 +17,12 @@ use libp2p::multiaddr::Protocol;
 use libp2p::swarm::SwarmEvent;
 use libp2p::{Multiaddr, PeerId};
 use medmesh_config::{LogFormat, LogLevel, Networking, Observability, PacsBackendType, RawConfig};
-use medmesh_core::{InboundShareStatus, NodeId, OperationId};
+use medmesh_core::{InboundShareStatus, NodeId, OperationId, TransferStatus};
 use medmesh_ledger::SubstrateLedger;
-use medmesh_ports::{InboundShareStorePort, LedgerPort, MembershipPort, PacsPort, TransportEvent};
+use medmesh_ports::{
+    InboundShareStorePort, LedgerPort, MembershipPort, PacsPort, TransferSessionStorePort,
+    TransportEvent,
+};
 use medmesh_transport::{
     run_node, Libp2pTransport, LifecycleContext, LocalIdentity, OutboundCommand,
 };
@@ -201,6 +204,9 @@ pub async fn bootstrap(config: &RawConfig) -> anyhow::Result<BootedNode> {
         Arc::new(medmesh_storage::SqliteAccessRequestStore::new(db.clone()));
     let sessions: Arc<dyn medmesh_ports::TransferSessionStorePort> =
         Arc::new(medmesh_storage::SqliteTransferSessionStore::new(db.clone()));
+    recover_interrupted_sessions(sessions.as_ref())
+        .await
+        .context("failed to reconcile crash-interrupted transfer sessions")?;
     let replay_guard: Arc<dyn medmesh_ports::ReplayGuardPort> =
         Arc::new(medmesh_storage::SqliteReplayGuard::new(db.clone()));
     let grants: Arc<dyn medmesh_ports::GrantStorePort> =
@@ -287,6 +293,50 @@ pub async fn bootstrap(config: &RawConfig) -> anyhow::Result<BootedNode> {
         pacs,
         server_task,
     })
+}
+
+/// UC-8 (conservative scope, no protocol change): a session still `PENDING`/`IN_PROGRESS` at
+/// boot means the previous process died mid-transfer -- there is no peer left to resume the
+/// byte stream with, so the only safe move is to terminate it and GC the partial spool file
+/// rather than leave it stuck forever or silently resurrect it. Runs before the dispatch
+/// coordinator starts, so a legitimately fresh transfer can never race this sweep.
+async fn recover_interrupted_sessions(
+    sessions: &dyn TransferSessionStorePort,
+) -> anyhow::Result<()> {
+    let interrupted = sessions
+        .list_in_progress()
+        .await
+        .context("failed to list in-progress transfer sessions")?;
+    for row in interrupted {
+        tracing::warn!(
+            transfer_id = %row.transfer_id.as_uuid(),
+            "terminating a transfer session left in-progress by a previous crash"
+        );
+        sessions
+            .update_progress(
+                row.transfer_id,
+                row.bytes_transferred,
+                TransferStatus::Failed,
+            )
+            .await
+            .with_context(|| {
+                format!(
+                    "failed to mark crash-interrupted transfer session {} as failed",
+                    row.transfer_id.as_uuid()
+                )
+            })?;
+        if let Err(e) = tokio::fs::remove_file(&row.spool_path).await {
+            if e.kind() != std::io::ErrorKind::NotFound {
+                tracing::error!(
+                    transfer_id = %row.transfer_id.as_uuid(),
+                    spool_path = %row.spool_path,
+                    error = %e,
+                    "failed to garbage-collect a crash-interrupted session's spool file"
+                );
+            }
+        }
+    }
+    Ok(())
 }
 
 /// UC-9's recovery half: polls `ledger.is_available()` (which itself drives

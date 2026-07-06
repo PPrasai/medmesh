@@ -10,6 +10,43 @@ ledger spike). These decisions are binding on the specs, contracts, and plans in
 
 ---
 
+## 2026-07-06 — ADR-0052 — UC-8 crash recovery: conservative terminate-on-restart, no protocol change
+- Context: UC-8 ("node restart mid-workflow recovers cleanly") had zero existing
+  implementation — `TransferSessionStorePort::list_in_progress()` existed with a doc comment
+  anticipating exactly this, but nothing called it. UC-8's prose ("resumes transfer_sessions
+  from spool_path") reads as if byte-level resume were in scope, but no wire support for
+  resuming a partially-received stream exists (no resume-offset message type, no
+  content-range negotiation) and adding one is a protocol change, not a bug fix.
+- Decision (human-approved, conservative scope): on every `bootstrap()`, before the dispatch
+  coordinator starts accepting inbound envelopes, `recover_interrupted_sessions`
+  (`medmesh-node/src/lib.rs`) calls `TransferSessionStorePort::list_in_progress()` and
+  transitions every row still `PENDING`/`IN_PROGRESS` to `TransferStatus::Failed`, then
+  garbage-collects that session's `spool_path` file from disk (best-effort; a missing file is
+  not an error). `workflow_instances` (`WorkflowStorePort`) is untouched: confirmed via grep
+  that no code under `medmesh-node`'s real boot/dispatch path ever constructs a
+  `WorkflowInstance` — it's exercised only by `medmesh-application`'s own saga-pattern unit
+  tests (`app_service.rs`, `two_step_saga.rs`), so there is no live row for a restart to ever
+  find `RUNNING`; adding a "list running workflows" reconciler here would be dead code with no
+  test surface proving it does anything.
+- Why: reusing the existing `Failed` status (rather than adding a new `Aborted` variant to
+  `TransferStatus`) keeps this a pure code change with no schema/contract edit — the
+  `db_schema.sql` CHECK constraint's `'ABORTED'` value is explicitly reserved by its own
+  comment for a revoke/suspension cancelling an in-flight stream (a different trigger,
+  wired later per that comment's own note), not a process crash. A crashed session has no
+  peer left to resume with regardless of which terminal status it gets, so distinguishing
+  "crashed" from "failed" has no behavioral consequence yet.
+- Rules out: implementing byte-offset resume (a real protocol/wire change requiring its own
+  contract + sign-off, not a "restart recovers cleanly" bug fix); adding a `TransferStatus`
+  Aborted variant now (no consumer of the distinction exists yet); reconciling
+  `workflow_instances` (no live writer of that table in the real boot path).
+- Proven by: `medmesh-node/tests/crash_recovery.rs` — plants an `IN_PROGRESS` session + a
+  partial spool file, abandons the booted node without graceful shutdown (simulating
+  `SIGKILL`), reboots against the identical sqlite file, asserts the row is now `FAILED` with
+  unmodified `bytes_transferred` and the spool file no longer exists.
+- Status: accepted
+
+---
+
 ## 2026-07-06 — ADR-0051 — libp2p swarm `idle_connection_timeout` raised from the 10s default to 1h
 - Context: M8 T1 UC-14 task (l)'s TTL auto-revoke integration test
   (`medmesh-node/tests/push_ttl_expiry.rs`) — the first test with a deliberately long gap of
