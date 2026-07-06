@@ -129,6 +129,80 @@ async fn register_study_round_trips_against_a_real_ledger_node() {
     assert!(ledger.is_available().await);
 }
 
+/// UC-16 (ADR-0026/ADR-0057): two different orgs each register a study under the same FPID
+/// (the actor scenario UC-16 itself describes -- "the same patient" independently federated by
+/// two custodians); `find_studies_by_patient` must return both, and an unrelated FPID must
+/// return neither -- proves the client-side `Studies` storage-map scan works against a real
+/// chain, not just the mock.
+#[tokio::test]
+async fn find_studies_by_patient_returns_every_custodian_for_a_shared_fpid() {
+    let Some(url) = ledger_url() else {
+        eprintln!("skipping: MEDMESH_TEST_LEDGER_WS_URL not set");
+        return;
+    };
+
+    let client = OnlineClient::<SubstrateConfig>::from_url(&url)
+        .await
+        .expect("connect to real ledger node");
+
+    let org_a = OrganizationId::new_v4();
+    let key_a = SigningKey::from_bytes(&rand::random::<[u8; 32]>());
+    seed_member(&client, org_a.as_uuid(), key_a.verifying_key().to_bytes()).await;
+    let org_b = OrganizationId::new_v4();
+    let key_b = SigningKey::from_bytes(&rand::random::<[u8; 32]>());
+    seed_member(&client, org_b.as_uuid(), key_b.verifying_key().to_bytes()).await;
+
+    let ledger_a = SubstrateLedger::connect(&url, key_a)
+        .await
+        .expect("ledger_a connects");
+    let ledger_b = SubstrateLedger::connect(&url, key_b)
+        .await
+        .expect("ledger_b connects");
+
+    let shared_patient_id = FederationPatientId::new_v4();
+    let study_a = FederationStudyId::new_v4();
+    let study_b = FederationStudyId::new_v4();
+
+    ledger_a
+        .submit(OnLedgerEventPayload::StudyRegistered {
+            base: base_event(OperationId::new_v4(), study_a, org_a),
+            federation_patient_id: shared_patient_id,
+        })
+        .await
+        .expect("org_a registers under the shared FPID");
+    ledger_b
+        .submit(OnLedgerEventPayload::StudyRegistered {
+            base: base_event(OperationId::new_v4(), study_b, org_b),
+            federation_patient_id: shared_patient_id,
+        })
+        .await
+        .expect("org_b registers under the shared FPID");
+
+    let found = ledger_a
+        .find_studies_by_patient(shared_patient_id)
+        .await
+        .expect("find_studies_by_patient succeeds");
+    assert!(
+        found.contains(&(study_a, org_a)),
+        "expected org_a's study in {found:?}"
+    );
+    assert!(
+        found.contains(&(study_b, org_b)),
+        "expected org_b's study in {found:?}"
+    );
+
+    let unrelated = ledger_a
+        .find_studies_by_patient(FederationPatientId::new_v4())
+        .await
+        .expect("find_studies_by_patient succeeds for an unrelated FPID");
+    assert!(
+        !unrelated
+            .iter()
+            .any(|(s, _)| *s == study_a || *s == study_b),
+        "an unrelated FPID must not return either study: {unrelated:?}"
+    );
+}
+
 #[tokio::test]
 async fn full_request_first_lifecycle_against_a_real_ledger_node() {
     let Some(url) = ledger_url() else {

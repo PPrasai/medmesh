@@ -688,6 +688,52 @@ async fn post_transfers(
     Ok((StatusCode::CREATED, Json(row.into())))
 }
 
+#[derive(Debug, Serialize)]
+struct DiscoveredStudyDto {
+    federation_study_id: Uuid,
+    custodian_org_id: Uuid,
+}
+
+/// UC-16 (ADR-0026/ADR-0057): a Consumer holding an FPID "follows the chain" -- every custodian
+/// that has registered a study under it, via a client-side scan of the ledger's `Studies` map
+/// (no peer directory service exists yet, so this returns `custodian_org_id` only; the operator
+/// supplies each `custodian_node_id` separately when issuing the independent pulls this drives
+/// via the existing `POST /transfers`). Each custodian returned authorizes independently -- a
+/// flat fan-out, never a relay (ADR-0026); partial fulfillment across the results is normal.
+async fn get_patient_studies(
+    State(state): State<AdminState>,
+    headers: HeaderMap,
+    Path(federation_patient_id): Path<Uuid>,
+) -> Result<(StatusCode, Json<Vec<DiscoveredStudyDto>>), (StatusCode, Json<ErrorDto>)> {
+    check_auth(&headers, &state.admin_token)?;
+
+    let found = state
+        .ledger
+        .find_studies_by_patient(FederationPatientId::from(federation_patient_id))
+        .await
+        .map_err(|e| {
+            (
+                StatusCode::BAD_GATEWAY,
+                Json(ErrorDto {
+                    error: e.to_string(),
+                }),
+            )
+        })?;
+
+    Ok((
+        StatusCode::OK,
+        Json(
+            found
+                .into_iter()
+                .map(|(study_id, custodian_org_id)| DiscoveredStudyDto {
+                    federation_study_id: study_id.as_uuid(),
+                    custodian_org_id: custodian_org_id.as_uuid(),
+                })
+                .collect(),
+        ),
+    ))
+}
+
 /// The Custodian's queue of pending inbound transfer requests (UC-2): populated either by this
 /// node's own inbound envelope dispatch (M8 T1 task e) when a `RequestTransfer` notification
 /// arrives, or reconciled from ledger sync if the P2P notification never did.
@@ -1195,6 +1241,10 @@ pub fn router(state: AdminState) -> Router {
         )
         .route("/transfers", post(post_transfers))
         .route("/access-requests", get(get_access_requests))
+        .route(
+            "/patients/:federation_patient_id/studies",
+            get(get_patient_studies),
+        )
         .route(
             "/access-requests/:request_id/match",
             post(post_access_request_match),

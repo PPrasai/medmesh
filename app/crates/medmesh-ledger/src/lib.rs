@@ -12,6 +12,7 @@
 //! permissioned `--dev`-style consortium chain but would need a real per-org (or relayer)
 //! fee-payment account in a production deployment.
 
+mod discovery;
 mod membership;
 mod sync;
 
@@ -391,6 +392,14 @@ impl LedgerPort for SubstrateLedger {
             ));
         }
         Ok(Some(bytes[..32].to_vec()))
+    }
+
+    async fn find_studies_by_patient(
+        &self,
+        federation_patient_id: medmesh_core::FederationPatientId,
+    ) -> Result<Vec<(medmesh_core::FederationStudyId, OrganizationId)>, LedgerError> {
+        self.find_studies_by_patient_impl(federation_patient_id)
+            .await
     }
 }
 

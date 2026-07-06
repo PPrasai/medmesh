@@ -10,8 +10,8 @@ use std::sync::Mutex;
 
 use async_trait::async_trait;
 use medmesh_core::{
-    MessageId, NodeId, OnLedgerEventPayload, OperationId, OrganizationId, PatientMergedPayload,
-    TransferId, WorkflowId,
+    FederationPatientId, FederationStudyId, MessageId, NodeId, OnLedgerEventPayload, OperationId,
+    OrganizationId, PatientMergedPayload, TransferId, WorkflowId,
 };
 
 use crate::idempotency::{IdempotencyError, IdempotencyStorePort};
@@ -108,6 +108,27 @@ impl LedgerPort for MockLedger {
         org: OrganizationId,
     ) -> Result<Option<Vec<u8>>, LedgerError> {
         Ok(self.org_public_keys.lock().unwrap().get(&org).cloned())
+    }
+
+    async fn find_studies_by_patient(
+        &self,
+        federation_patient_id: FederationPatientId,
+    ) -> Result<Vec<(FederationStudyId, OrganizationId)>, LedgerError> {
+        Ok(self
+            .submitted
+            .lock()
+            .unwrap()
+            .values()
+            .filter_map(|event| match event {
+                OnLedgerEventPayload::StudyRegistered {
+                    base,
+                    federation_patient_id: fpid,
+                } if *fpid == federation_patient_id => {
+                    Some((base.federation_study_id, base.writer_org_id))
+                }
+                _ => None,
+            })
+            .collect())
     }
 }
 

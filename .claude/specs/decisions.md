@@ -10,6 +10,31 @@ ledger spike). These decisions are binding on the specs, contracts, and plans in
 
 ---
 
+## 2026-07-07 — ADR-0057 — UC-16 chain discovery: client-side `Studies` map scan, no pallet change
+- Context: ADR-0026 requires a Consumer to "query the ledger for every custodian that has
+  registered a study under [an FPID]," but the pallet's `Studies` storage map
+  (`app/ledger-node/pallets/medmesh-ledger/src/lib.rs`) is keyed by `federation_study_id`, not
+  patient -- no indexed on-chain lookup by FPID exists.
+- Decision: spiked (per ADR-0017's spike-first-for-ledger discipline) whether `subxt`'s dynamic
+  storage API can iterate a full `StorageMap` client-side (`storage().at_latest().iter(query)`
+  with empty keys) -- confirmed working against the live dev chain
+  (`subxt-0.38.1`'s `storage_iterating_dynamic.rs` example, verified for real in
+  `medmesh-ledger/tests/substrate_integration.rs`'s
+  `find_studies_by_patient_returns_every_custodian_for_a_shared_fpid`). `LedgerPort` gains
+  `find_studies_by_patient`, implemented as a full scan of `Studies`, decoding each
+  `StudyRecord`'s `federation_patient_id`/`custodian_org_id` and filtering client-side.
+- Why: a full scan needs zero pallet changes (no new storage map, no migration, no Docker
+  rebuild) and the `Studies` map is small in this reference implementation's scale -- the
+  simplest correct implementation, matching CLAUDE.md's "smallest correct step." A dedicated
+  `FederationPatientId -> Vec<FederationStudyId>` index would only pay for itself at a scale
+  this project doesn't target.
+- Rules out: a new pallet-indexed storage map (real contract change, another Docker rebuild,
+  unjustified complexity at this project's scale); an off-chain indexer/subsquid-style service
+  (real infrastructure this reference implementation doesn't run).
+- Status: accepted
+
+---
+
 ## 2026-07-06 — ADR-0056 — UC-15 schema: patients.local_patient_id nullable, access_requests/access_grants gain matching columns
 - Context: implementing UC-15 (identified pull with matching) needed schema support that didn't
   exist: `patients.local_patient_id` was `NOT NULL`, which can't represent an FPID-only row

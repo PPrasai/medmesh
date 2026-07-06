@@ -246,6 +246,23 @@ paths:
       responses:
         "200": { description: OK, content: { application/json: { schema: { type: array, items: { $ref: "#/components/schemas/AuditEntry" } } } } }
         "401": { description: Unauthorized, content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
+  /patients/{federationPatientId}/studies:
+    get:
+      summary: Follow the chain -- every custodian that registered a study under this FPID (Consumer, UC-16, ADR-0026)
+      description: >
+        A client-side scan of the ledger's Studies map (ADR-0057, no pallet-indexed lookup
+        exists). Returns custodian_org_id only -- no peer directory service exists yet, so the
+        operator supplies each custodian_node_id separately when issuing the independent pulls
+        this drives via the existing POST /transfers. Each custodian authorizes independently: a
+        flat fan-out, never a relay; partial fulfillment across the results is the normal,
+        expected outcome.
+      operationId: getPatientStudies
+      parameters:
+        - { name: federationPatientId, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        "200": { description: OK, content: { application/json: { schema: { type: array, items: { $ref: "#/components/schemas/DiscoveredStudy" } } } } }
+        "401": { description: Unauthorized, content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
+        "502": { description: Ledger unreachable, content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
   /organizations:
     get:
       summary: List trusted organizations (ledger-derived membership cache)
@@ -403,6 +420,12 @@ components:
       additionalProperties: false
       properties:
         reason: { type: string, nullable: true }
+    DiscoveredStudy:
+      type: object
+      required: [federation_study_id, custodian_org_id]
+      properties:
+        federation_study_id: { type: string, format: uuid }
+        custodian_org_id: { type: string, format: uuid }
     Transfer:
       type: object
       required: [transfer_id, federation_study_id, status, bytes_transferred]

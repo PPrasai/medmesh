@@ -398,6 +398,41 @@ shipped behavior and ADR-0025 unresolved.
   leaked background task from a prior test's `bootstrap()` call in the same process, not fixed
   here since it predates this session's work and affects every two-node test file equally).
 
+#### T1 sub-breakdown: UC-16 follow the chain
+
+- **Design fork resolved via a spike (ADR-0057, ADR-0017's spike-first-for-ledger discipline):**
+  the pallet's `Studies` map is keyed by `federation_study_id`, not patient -- no indexed
+  on-chain lookup by FPID exists. Spiked whether `subxt`'s dynamic API can iterate a full
+  `StorageMap` client-side (confirmed against the live chain); chose that over adding a new
+  pallet-indexed storage map, since a full scan needs zero pallet changes (no migration, no
+  Docker rebuild) and the `Studies` map is small at this reference implementation's scale.
+- **New pieces:** `LedgerPort::find_studies_by_patient` (a full `Studies` scan, decoding each
+  `StudyRecord` and filtering by `federation_patient_id` client-side); `MockLedger` impl (filters
+  its own `submitted` map); `GET /patients/{federationPatientId}/studies` admin endpoint
+  (returns `custodian_org_id` only -- no peer directory service exists yet, so the operator
+  still supplies `custodian_node_id` per pull, same pattern as every other cross-node call in
+  this API).
+- **No new orchestration code for the fan-out itself:** "follow the chain" is just the operator
+  calling the *existing* `POST /transfers` once per discovered custodian -- each pull already
+  creates its own independent `access_requests` row with no linkage to any other, so partial
+  fulfillment (one custodian grants, another never acts) falls out naturally from machinery
+  already built for UC-2, not new code.
+- **Done:** `medmesh-ledger/tests/substrate_integration.rs`'s
+  `find_studies_by_patient_returns_every_custodian_for_a_shared_fpid` (two orgs register under
+  the same FPID; both are found; an unrelated FPID returns neither) against the live chain; new
+  `medmesh-node/tests/chain_discovery.rs`'s `independent_fan_out_with_partial_fulfillment` --
+  **three** real nodes (a Consumer, two independent Custodians who've never coordinated),
+  bootstrapped in-process (no docker-compose topology change needed, since these tests never use
+  docker-compose); the Consumer discovers both custodians via `GET /patients/{fpid}/studies`,
+  sends an independent pull to each, Custodian A grants and its transfer completes end-to-end,
+  Custodian B never acts and its `access_requests` row stays `PENDING` with no `transfer_sessions`
+  row ever created on the Consumer's side for it -- proving neither custodian's outcome is
+  contingent on the other's (ADR-0026). Passing twice consecutively against the live rebuilt
+  chain; full `medmesh-node --test '*'` suite re-run with no regressions (one instance of the
+  same pre-existing tx-pool nonce flake, this time in a different, unrelated test file --
+  confirming it's genuinely environmental/random, not specific to any one test's code; passes
+  cleanly alone).
+
 ### T2 — Operational readiness: health, metrics, audit, diagnostics
 - **Precondition:** T1.
 - **Change:** complete `medmesh-api` read endpoints (`/transfers`, `/audit`, `/organizations`,

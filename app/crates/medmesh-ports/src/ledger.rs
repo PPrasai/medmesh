@@ -3,7 +3,10 @@
 //! run against an in-memory mock (`04_application-workflows.md` T1).
 
 use async_trait::async_trait;
-use medmesh_core::{OnLedgerEventPayload, OperationId, OrganizationId, PatientMergedPayload};
+use medmesh_core::{
+    FederationPatientId, FederationStudyId, OnLedgerEventPayload, OperationId, OrganizationId,
+    PatientMergedPayload,
+};
 
 #[derive(Debug, thiserror::Error)]
 pub enum LedgerError {
@@ -40,4 +43,15 @@ pub trait LedgerPort: Send + Sync {
         &self,
         org: OrganizationId,
     ) -> Result<Option<Vec<u8>>, LedgerError>;
+
+    /// Every `(federation_study_id, custodian_org_id)` pair whose `StudyRegistered` carried
+    /// `federation_patient_id` (UC-16, ADR-0026) -- lets a Consumer "follow the chain" and fan
+    /// out an independent pull to each custodian found. Not separately indexed on-chain (a full
+    /// scan of every registered study), since the pallet's `Studies` map is keyed by
+    /// `federation_study_id`, not patient -- adding a patient-indexed storage map was rejected in
+    /// favor of this client-side scan (see the ADR: no pallet change, no Docker rebuild needed).
+    async fn find_studies_by_patient(
+        &self,
+        federation_patient_id: FederationPatientId,
+    ) -> Result<Vec<(FederationStudyId, OrganizationId)>, LedgerError>;
 }
