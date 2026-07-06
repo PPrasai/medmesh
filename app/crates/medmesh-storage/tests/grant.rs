@@ -74,6 +74,7 @@ async fn created_grant_round_trips_and_an_unknown_grant_is_none() {
             status: GrantStatus::Active,
             granted_at: granted_at.clone(),
             emergency: false,
+            non_deterministic_match: false,
             consumer_node_id: Some(consumer_node_id),
         })
         .await
@@ -125,6 +126,7 @@ async fn revoke_transitions_active_to_revoked_exactly_once() {
             status: GrantStatus::Active,
             granted_at: chrono::Utc::now().to_rfc3339(),
             emergency: false,
+            non_deterministic_match: false,
             consumer_node_id: None,
         })
         .await

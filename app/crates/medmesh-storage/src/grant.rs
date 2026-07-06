@@ -34,6 +34,9 @@ fn row_to_grant(row: sqlx::sqlite::SqliteRow) -> Result<GrantRow, GrantStoreErro
     let status: String = row.try_get("status").map_err(storage_err)?;
     let granted_at: String = row.try_get("granted_at").map_err(storage_err)?;
     let emergency: i64 = row.try_get("emergency").map_err(storage_err)?;
+    let non_deterministic_match: i64 = row
+        .try_get("non_deterministic_match")
+        .map_err(storage_err)?;
     let consumer_node_id: Option<String> = row.try_get("consumer_node_id").map_err(storage_err)?;
 
     Ok(GrantRow {
@@ -48,6 +51,7 @@ fn row_to_grant(row: sqlx::sqlite::SqliteRow) -> Result<GrantRow, GrantStoreErro
             .map_err(|e| GrantStoreError::Storage(e.to_string()))?,
         granted_at,
         emergency: emergency != 0,
+        non_deterministic_match: non_deterministic_match != 0,
         consumer_node_id: consumer_node_id
             .map(|s| parse_uuid(&s).map(NodeId::from))
             .transpose()?,
@@ -55,7 +59,7 @@ fn row_to_grant(row: sqlx::sqlite::SqliteRow) -> Result<GrantRow, GrantStoreErro
 }
 
 const SELECT_COLUMNS: &str = "grant_id, federation_study_id, from_org, to_org, in_response_to,
-     status, granted_at, emergency, consumer_node_id";
+     status, granted_at, emergency, non_deterministic_match, consumer_node_id";
 
 #[async_trait]
 impl GrantStorePort for SqliteGrantStore {
@@ -80,8 +84,8 @@ impl GrantStorePort for SqliteGrantStore {
         sqlx::query(
             "INSERT INTO access_grants
                 (grant_id, federation_study_id, from_org, to_org, in_response_to, status,
-                 granted_at, emergency, consumer_node_id)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                 granted_at, emergency, non_deterministic_match, consumer_node_id)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         )
         .bind(row.grant_id.as_uuid().to_string())
         .bind(row.federation_study_id.as_uuid().to_string())
@@ -91,6 +95,7 @@ impl GrantStorePort for SqliteGrantStore {
         .bind(row.status.as_str())
         .bind(&row.granted_at)
         .bind(row.emergency)
+        .bind(row.non_deterministic_match)
         .bind(row.consumer_node_id.map(|id| id.as_uuid().to_string()))
         .execute(&self.pool)
         .await

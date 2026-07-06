@@ -17,9 +17,9 @@ use medmesh_core::{
 use medmesh_ports::{
     AccessRequestRow, AccessRequestStorePort, GrantPushPort, GrantRow, GrantStorePort,
     IdempotencyStorePort, InboundShareStorePort, LedgerPort, OutboxPort, PacsPort,
-    PatientAliasStorePort, PeerCachePort, PendingInboundMerge, PendingInboundMerges,
-    PendingOutboundMerges, ReplayGuardPort, StudyStorePort, TransferPort, TransferSessionStorePort,
-    TransportEvent, TransportPort,
+    PatientAliasStorePort, PatientRepositoryPort, PatientRow, PeerCachePort, PendingInboundMerge,
+    PendingInboundMerges, PendingOutboundMerges, ReplayGuardPort, StudyStorePort, TransferPort,
+    TransferSessionStorePort, TransportEvent, TransportPort,
 };
 use medmesh_protocol::{
     decode_hex, AcceptMergePayload, Envelope, RejectMergePayload, RequestMergePayload,
@@ -94,6 +94,10 @@ pub struct DispatchContext {
     /// Local mirror of on-ledger `PatientMerged` (UC-17) -- written by both sides of a
     /// successful merge (read-time resolution, ADR-0045 item 1).
     pub patient_aliases: Arc<dyn PatientAliasStorePort>,
+    /// Local FPID <-> local-patient mapping (UC-15, ADR-0023) -- used to attempt a
+    /// deterministic match (national ID present) automatically upon receiving an identified
+    /// pull's `RequestTransfer`.
+    pub patients: Arc<dyn PatientRepositoryPort>,
     /// Shared with `medmesh-api`'s admin endpoints (UC-17): `RequestMerge`s this node received
     /// as counterparty and hasn't yet accepted/rejected.
     pub pending_inbound_merges: PendingInboundMerges,
@@ -137,6 +141,7 @@ impl DispatchContext {
         emergency_auto_release: bool,
         reason_for_access_ledger_hash: bool,
         patient_aliases: Arc<dyn PatientAliasStorePort>,
+        patients: Arc<dyn PatientRepositoryPort>,
         pending_inbound_merges: PendingInboundMerges,
         pending_outbound_merges: PendingOutboundMerges,
         own_org_id: OrganizationId,
@@ -166,6 +171,7 @@ impl DispatchContext {
             emergency_auto_release,
             reason_for_access_ledger_hash,
             patient_aliases,
+            patients,
             pending_inbound_merges,
             pending_outbound_merges,
             own_org_id,
@@ -271,6 +277,13 @@ async fn handle_envelope(
                 &envelope.payload,
             )
             .await?;
+            if let Some(matching_payload) = &request.patient_matching_payload {
+                if let Some(national_id) = &matching_payload.national_id {
+                    auto_match_deterministic(ctx, request.request_id, national_id).await;
+                }
+                // No national_id: non-deterministic path, left for the operator's
+                // POST /access-requests/{id}/match (ADR-0023/ADR-0048) -- never automatic.
+            }
             if request.emergency && ctx.emergency_auto_release {
                 auto_release_emergency_grant(ctx, from, &request).await;
             }
@@ -314,6 +327,67 @@ async fn handle_envelope(
         }
     }
     Ok(())
+}
+
+/// UC-15: an identified pull carrying a `national_id` is resolved automatically -- no operator
+/// involved, matching ADR-0023's "deterministic if a national/regional ID is present." Looks up
+/// the existing `patients` row by `(assigning_authority, value)`; if none exists, this is the
+/// first-ever contact with this exact national ID at this org, so mints a fresh FPID-only row
+/// (`local_patient_id: None`, pending a later operator link) -- still deterministic, since an
+/// unmatched national ID unambiguously means "not seen before," not "ambiguous." Best-effort:
+/// logs and returns rather than propagating, matching every other auto-action in this module.
+async fn auto_match_deterministic(
+    ctx: &DispatchContext,
+    request_id: OperationId,
+    national_id: &medmesh_core::NationalId,
+) {
+    let existing = match ctx
+        .patients
+        .find_by_national_id(&national_id.assigning_authority, &national_id.value)
+        .await
+    {
+        Ok(existing) => existing,
+        Err(e) => {
+            tracing::error!(error = %e, %request_id, "deterministic match: patients lookup failed");
+            return;
+        }
+    };
+
+    let federation_patient_id = match existing {
+        Some(patient) => patient.federation_patient_id,
+        None => {
+            let fpid = medmesh_core::FederationPatientId::new_v4();
+            if let Err(e) = ctx
+                .patients
+                .create(PatientRow {
+                    federation_patient_id: fpid,
+                    local_patient_id: None,
+                    national_id_assigning_authority: Some(national_id.assigning_authority.clone()),
+                    national_id_value: Some(national_id.value.clone()),
+                })
+                .await
+            {
+                tracing::error!(error = %e, %request_id, "deterministic match: failed to mint a new patients row");
+                return;
+            }
+            fpid
+        }
+    };
+
+    if let Err(e) = ctx
+        .access_requests
+        .record_match(
+            request_id,
+            federation_patient_id,
+            medmesh_core::MatchType::Deterministic,
+            None,
+        )
+        .await
+    {
+        tracing::error!(error = %e, %request_id, "deterministic match: failed to record the match");
+        return;
+    }
+    tracing::info!(%request_id, %federation_patient_id, "identified pull matched deterministically (national ID)");
 }
 
 /// UC-18: an inbound emergency `RequestTransfer` with `sharing.emergency_auto_release` opted in
@@ -378,6 +452,7 @@ async fn auto_release_emergency_grant(
             status: GrantStatus::Active,
             granted_at: chrono::Utc::now().to_rfc3339(),
             emergency: true,
+            non_deterministic_match: false,
             consumer_node_id: Some(consumer_node_id),
         })
         .await

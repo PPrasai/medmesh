@@ -3034,6 +3034,7 @@ dependencies = [
  "chrono",
  "medmesh-core",
  "medmesh-ports",
+ "serde_json",
  "sqlx",
  "thiserror 2.0.18",
  "tokio",

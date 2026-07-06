@@ -8,7 +8,7 @@
 
 use medmesh_core::{
     AccessRequestStatus, CustodianAccessState, FederationStudyId, OperationId, OrganizationId,
-    TransferDirection,
+    PatientMatchingPayload, TransferDirection,
 };
 use medmesh_ports::{
     AccessRequestRow, AccessRequestStoreError, AccessRequestStorePort, LedgerPort, OutboxPort,
@@ -33,25 +33,33 @@ pub enum TransferWorkflowError {
     Workflow(#[from] WorkflowError),
 }
 
-/// Handles an inbound `RequestTransfer` P2P notification (UC-2/UC-18): decodes the
-/// `(FederationStudyId, OrganizationId, emergency, reason_for_access)` payload
-/// `notify_request_transfer` sends and records a durable INBOUND `access_requests` row, so the
-/// Custodian operator sees it in `GET /access-requests` without waiting on ledger sync.
-/// `request_id` is the envelope's `operation_id`, shared with the `TransferRequested` ledger
-/// event this notification mirrors. Returns the created row so the caller (`medmesh-node`'s
-/// dispatch coordinator) can decide whether an `emergency` request also triggers UC-18's
-/// auto-release -- that decision needs `GrantPushPort`/config, neither of which this
-/// port-only layer has access to.
+/// Handles an inbound `RequestTransfer` P2P notification (UC-2/UC-15/UC-18): decodes the
+/// `(FederationStudyId, OrganizationId, emergency, reason_for_access,
+/// patient_matching_payload)` payload `notify_request_transfer` sends and records a durable
+/// INBOUND `access_requests` row, so the Custodian operator sees it in `GET /access-requests`
+/// without waiting on ledger sync. `request_id` is the envelope's `operation_id`, shared with
+/// the `TransferRequested` ledger event this notification mirrors. Returns the created row so
+/// the caller (`medmesh-node`'s dispatch coordinator) can decide whether an `emergency` request
+/// also triggers UC-18's auto-release, or an identified pull (UC-15) triggers a deterministic
+/// FPID match -- both decisions need ports (`GrantPushPort`/`PatientRepositoryPort`) this
+/// port-only layer doesn't have access to.
 pub async fn handle_request_transfer_notification(
     access_requests: &dyn AccessRequestStorePort,
     request_id: OperationId,
     payload: &[u8],
 ) -> Result<AccessRequestRow, TransferWorkflowError> {
-    let (federation_study_id, consumer_org_id, emergency, reason_for_access): (
+    let (
+        federation_study_id,
+        consumer_org_id,
+        emergency,
+        reason_for_access,
+        patient_matching_payload,
+    ): (
         FederationStudyId,
         OrganizationId,
         bool,
         Option<String>,
+        Option<PatientMatchingPayload>,
     ) = Decode::decode(&mut &payload[..])
         .map_err(|e| TransferWorkflowError::Decode(e.to_string()))?;
 
@@ -65,6 +73,9 @@ pub async fn handle_request_transfer_notification(
         emergency,
         status: AccessRequestStatus::Pending,
         requested_by_user: None,
+        patient_matching_payload,
+        match_type: None,
+        matched_by_user: None,
     };
     access_requests.create(row.clone()).await?;
     Ok(row)

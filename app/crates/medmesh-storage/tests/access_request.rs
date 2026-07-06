@@ -55,6 +55,9 @@ fn sample_row(
         emergency: false,
         status: AccessRequestStatus::Pending,
         requested_by_user: Some("operator-1".to_string()),
+        patient_matching_payload: None,
+        match_type: None,
+        matched_by_user: None,
     }
 }
 

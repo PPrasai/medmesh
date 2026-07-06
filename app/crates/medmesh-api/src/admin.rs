@@ -17,13 +17,14 @@ use medmesh_application::{
 };
 use medmesh_core::{
     CustodianAccessState, FederationPatientId, FederationStudyId, GrantStatus, InboundShareStatus,
-    NodeId, OperationId, OrganizationId, TransferDirection,
+    MatchType, NodeId, OperationId, OrganizationId, PatientMatchingPayload, TransferDirection,
 };
 use medmesh_ports::{
     AccessRequestRow, AccessRequestStoreError, AccessRequestStorePort, GrantPushPort, GrantRow,
     GrantStoreError, GrantStorePort, InboundShareRow, InboundShareStoreError,
-    InboundShareStorePort, LedgerPort, OutboxPort, PatientAliasStorePort, PendingInboundMerges,
-    PendingOutboundMerge, PendingOutboundMerges, StudyRow, StudyStorePort, TransportPort,
+    InboundShareStorePort, LedgerPort, OutboxPort, PatientAliasStorePort, PatientRepositoryPort,
+    PatientRow, PatientStoreError, PendingInboundMerges, PendingOutboundMerge,
+    PendingOutboundMerges, StudyRow, StudyStorePort, TransportPort,
 };
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -73,6 +74,9 @@ pub struct AdminState {
     /// Local mirror of on-ledger `PatientMerged` (UC-17) -- written on a successful merge
     /// (read-time resolution, ADR-0045 item 1).
     pub patient_aliases: Arc<dyn PatientAliasStorePort>,
+    /// Local FPID <-> local-patient mapping (UC-15, ADR-0023) -- used by
+    /// `POST /access-requests/{id}/match` to link/mint an FPID for a non-deterministic match.
+    pub patients: Arc<dyn PatientRepositoryPort>,
     /// Shared with `medmesh-node`'s dispatch coordinator (UC-17): `RequestMerge`s this node
     /// received as counterparty and hasn't yet accepted/rejected.
     pub pending_inbound_merges: PendingInboundMerges,
@@ -257,6 +261,9 @@ struct GrantDto {
     #[serde(skip_serializing_if = "Option::is_none")]
     revoked_at: Option<String>,
     emergency: bool,
+    /// ADR-0048 [SAFETY]: flags a grant released via a non-deterministic patient match, so an
+    /// auditor can find every one without cross-referencing `access_requests`.
+    non_deterministic_match: bool,
 }
 
 async fn post_grants(
@@ -266,6 +273,36 @@ async fn post_grants(
     Json(input): Json<GrantAccessInputDto>,
 ) -> Result<(StatusCode, Json<GrantDto>), (StatusCode, Json<ErrorDto>)> {
     check_auth(&headers, &state.admin_token)?;
+
+    // ADR-0048 [SAFETY]: a non-deterministic (no-national-ID) patient match is the worst-
+    // failure-mode path -- a wrong match releases the wrong patient's imaging. Require a second,
+    // distinct acting-user identity from the one that confirmed the match before this grant is
+    // allowed to proceed. Deterministic matches (or no identified-pull match at all) are
+    // unaffected.
+    let mut non_deterministic_match = false;
+    if let Some(in_response_to) = input.in_response_to {
+        if let Some(request) = state
+            .access_requests
+            .get(OperationId::from(in_response_to))
+            .await
+            .map_err(access_request_store_err)?
+        {
+            if request.match_type == Some(MatchType::NonDeterministic) {
+                non_deterministic_match = true;
+                let granting_user = acting_user(&headers);
+                if granting_user.is_none() || granting_user == request.matched_by_user {
+                    return Err((
+                        StatusCode::BAD_REQUEST,
+                        Json(ErrorDto {
+                            error: "ADR-0048: a non-deterministic patient match requires a \
+                                    second, distinct acting-user identity to issue the grant"
+                                .to_string(),
+                        }),
+                    ));
+                }
+            }
+        }
+    }
 
     let operation_id = OperationId::new_v4();
     // `GrantStorePort` is keyed by `grant_id` (a fresh id minted per grant, schema comment:
@@ -306,6 +343,7 @@ async fn post_grants(
             status: GrantStatus::Active,
             granted_at: granted_at.clone(),
             emergency: input.emergency,
+            non_deterministic_match,
             consumer_node_id: Some(NodeId::from(input.consumer_node_id)),
         })
         .await
@@ -378,6 +416,7 @@ async fn post_grants(
             granted_at,
             revoked_at: None,
             emergency: input.emergency,
+            non_deterministic_match,
         }),
     ))
 }
@@ -485,6 +524,7 @@ async fn post_revoke(
             granted_at: grant.granted_at,
             revoked_at: Some(revoked_at),
             emergency: grant.emergency,
+            non_deterministic_match: grant.non_deterministic_match,
         }),
     ))
 }
@@ -501,6 +541,10 @@ struct RequestTransferInputDto {
     /// justification per the use case, enforced below).
     #[serde(default)]
     emergency: bool,
+    /// Identified pull (UC-15, ADR-0023): demographics carried peer-to-peer only (ADR-0024),
+    /// never on-ledger, so the Custodian can match this request to a local patient record.
+    #[serde(default)]
+    patient_matching_payload: Option<PatientMatchingPayload>,
 }
 
 #[derive(Debug, Serialize)]
@@ -518,6 +562,12 @@ struct AccessRequestDto {
     status: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     requested_by_user: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    patient_matching_payload: Option<PatientMatchingPayload>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    match_type: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    matched_by_user: Option<String>,
 }
 
 impl From<AccessRequestRow> for AccessRequestDto {
@@ -532,6 +582,9 @@ impl From<AccessRequestRow> for AccessRequestDto {
             emergency: row.emergency,
             status: row.status.as_str().to_string(),
             requested_by_user: row.requested_by_user,
+            patient_matching_payload: row.patient_matching_payload,
+            match_type: row.match_type.map(|m| m.as_str().to_string()),
+            matched_by_user: row.matched_by_user,
         }
     }
 }
@@ -568,6 +621,11 @@ async fn post_transfers(
             }),
         ));
     }
+    if let Some(payload) = &input.patient_matching_payload {
+        if let Err(e) = payload.validate() {
+            return Err((StatusCode::BAD_REQUEST, Json(ErrorDto { error: e })));
+        }
+    }
 
     let operation_id = OperationId::new_v4();
     let federation_study_id = FederationStudyId::from(input.federation_study_id);
@@ -595,6 +653,9 @@ async fn post_transfers(
         emergency: input.emergency,
         status: medmesh_core::AccessRequestStatus::Pending,
         requested_by_user: acting_user(&headers),
+        patient_matching_payload: input.patient_matching_payload.clone(),
+        match_type: None,
+        matched_by_user: None,
     };
     state
         .access_requests
@@ -612,6 +673,7 @@ async fn post_transfers(
         state.own_org_id,
         input.emergency,
         input.reason_for_access,
+        input.patient_matching_payload,
     )
     .await
     {
@@ -645,6 +707,122 @@ async fn get_access_requests(
         StatusCode::OK,
         Json(rows.into_iter().map(AccessRequestDto::from).collect()),
     ))
+}
+
+fn patient_store_err(e: PatientStoreError) -> (StatusCode, Json<ErrorDto>) {
+    (
+        StatusCode::BAD_GATEWAY,
+        Json(ErrorDto {
+            error: e.to_string(),
+        }),
+    )
+}
+
+#[derive(Debug, Deserialize)]
+struct MatchAccessRequestInputDto {
+    /// Links to an existing local `patients` row. Mutually exclusive with `mint_new`.
+    #[serde(default)]
+    federation_patient_id: Option<Uuid>,
+    /// Mints a fresh FPID-only `patients` row (`local_patient_id: None`, UC-15) -- first-ever
+    /// contact for this patient at this org, pending a later operator link. Mutually exclusive
+    /// with `federation_patient_id`.
+    #[serde(default)]
+    mint_new: bool,
+}
+
+/// UC-15, counterparty (Custodian) side: the operator reviews an INBOUND identified pull's
+/// `patient_matching_payload` and confirms the match -- either linking an existing local
+/// `patients` row or minting a fresh FPID-only one. `match_type` is always `NonDeterministic`
+/// here: a `Deterministic` (national-ID-present) match is resolved automatically by the
+/// dispatch coordinator on receipt, before an operator ever sees it in `GET /access-requests`.
+async fn post_access_request_match(
+    State(state): State<AdminState>,
+    headers: HeaderMap,
+    Path(request_id): Path<Uuid>,
+    Json(input): Json<MatchAccessRequestInputDto>,
+) -> Result<(StatusCode, Json<AccessRequestDto>), (StatusCode, Json<ErrorDto>)> {
+    check_auth(&headers, &state.admin_token)?;
+    let request_id = OperationId::from(request_id);
+
+    let request = state
+        .access_requests
+        .get(request_id)
+        .await
+        .map_err(access_request_store_err)?
+        .ok_or(AccessRequestStoreError::NotFound(request_id))
+        .map_err(access_request_store_err)?;
+    if request.match_type.is_some() {
+        return Err((
+            StatusCode::CONFLICT,
+            Json(ErrorDto {
+                error: format!("access request {request_id} already matched"),
+            }),
+        ));
+    }
+
+    let federation_patient_id = match (input.federation_patient_id, input.mint_new) {
+        (Some(fpid), false) => {
+            let fpid = FederationPatientId::from(fpid);
+            state
+                .patients
+                .find_by_fpid(fpid)
+                .await
+                .map_err(patient_store_err)?
+                .ok_or_else(|| {
+                    (
+                        StatusCode::NOT_FOUND,
+                        Json(ErrorDto {
+                            error: format!("no local patients row for {fpid}"),
+                        }),
+                    )
+                })?;
+            fpid
+        }
+        (None, true) => {
+            let fpid = FederationPatientId::new_v4();
+            state
+                .patients
+                .create(PatientRow {
+                    federation_patient_id: fpid,
+                    local_patient_id: None,
+                    national_id_assigning_authority: None,
+                    national_id_value: None,
+                })
+                .await
+                .map_err(patient_store_err)?;
+            fpid
+        }
+        _ => {
+            return Err((
+                StatusCode::BAD_REQUEST,
+                Json(ErrorDto {
+                    error: "exactly one of federation_patient_id or mint_new must be set"
+                        .to_string(),
+                }),
+            ));
+        }
+    };
+
+    let matched_by_user = acting_user(&headers);
+    state
+        .access_requests
+        .record_match(
+            request_id,
+            federation_patient_id,
+            MatchType::NonDeterministic,
+            matched_by_user,
+        )
+        .await
+        .map_err(access_request_store_err)?;
+
+    let updated = state
+        .access_requests
+        .get(request_id)
+        .await
+        .map_err(access_request_store_err)?
+        .ok_or(AccessRequestStoreError::NotFound(request_id))
+        .map_err(access_request_store_err)?;
+    Ok((StatusCode::OK, Json(AccessRequestDto::from(updated))))
 }
 
 #[derive(Debug, Serialize)]
@@ -1017,6 +1195,10 @@ pub fn router(state: AdminState) -> Router {
         )
         .route("/transfers", post(post_transfers))
         .route("/access-requests", get(get_access_requests))
+        .route(
+            "/access-requests/:request_id/match",
+            post(post_access_request_match),
+        )
         .route(
             "/merge-requests",
             post(post_merge_requests).get(get_merge_requests),

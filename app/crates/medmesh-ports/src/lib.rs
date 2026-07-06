@@ -13,6 +13,7 @@ mod merge_request;
 pub mod mocks;
 mod outbox;
 mod pacs;
+mod patient;
 mod patient_alias;
 mod peer_cache;
 mod replay_guard;
@@ -35,6 +36,7 @@ pub use merge_request::{
 };
 pub use outbox::{OutboxError, OutboxPort, PendingOperation};
 pub use pacs::{PacsError, PacsPort, PacsStudyMetadata};
+pub use patient::{PatientRepositoryPort, PatientRow, PatientStoreError};
 pub use patient_alias::{PatientAliasStoreError, PatientAliasStorePort};
 pub use peer_cache::{PeerCacheError, PeerCachePort, PeerCacheRow};
 pub use replay_guard::{ReplayGuardError, ReplayGuardPort};

@@ -7,6 +7,7 @@ mod access_lifecycle;
 mod error;
 mod event_payloads;
 mod ids;
+mod patient_matching;
 mod state;
 mod vocabulary;
 
@@ -20,8 +21,9 @@ pub use ids::{
     FederationPatientId, FederationStudyId, MessageId, NodeId, OperationId, OrganizationId,
     TransferId, WorkflowId,
 };
+pub use patient_matching::{NationalId, PatientMatchingPayload};
 pub use state::{
-    AccessRequestStatus, ConnectionState, GrantStatus, InboundShareStatus, NodeMode,
+    AccessRequestStatus, ConnectionState, GrantStatus, InboundShareStatus, MatchType, NodeMode,
     PendingOperationStatus, TransferDirection, TransferStatus, TrustStatus, WorkflowStatus,
 };
 pub use vocabulary::{Command, LedgerWriter, LocalAuditEvent, OnLedgerEvent};
@@ -91,6 +93,10 @@ mod tests {
         assert_eq!(
             as_str_set(AccessRequestStatus::ALL, AccessRequestStatus::as_str),
             set(&["PENDING", "APPROVED", "DENIED", "EXPIRED"])
+        );
+        assert_eq!(
+            as_str_set(MatchType::ALL, MatchType::as_str),
+            set(&["DETERMINISTIC", "NON_DETERMINISTIC"])
         );
     }
 

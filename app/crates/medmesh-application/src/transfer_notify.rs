@@ -7,6 +7,7 @@
 
 use medmesh_core::{
     FederationPatientId, FederationStudyId, MessageId, NodeId, OperationId, OrganizationId,
+    PatientMatchingPayload,
 };
 use medmesh_ports::{TransportError, TransportPort};
 use medmesh_protocol::{
@@ -73,8 +74,9 @@ pub fn build_signed_envelope(
 /// heads-up so `GET /access-requests` shows it immediately instead of waiting on ledger sync.
 /// Payload mirrors the `TransferRequested` event it accompanies (same `operation_id`, matched
 /// by `medmesh-node`'s inbound dispatcher) -- `federation_study_id` + `consumer_org_id`, plus
-/// `emergency`/`reason_for_access` (UC-18) so the Custodian's dispatch can decide whether to
-/// auto-release, SCALE-encoded.
+/// `emergency`/`reason_for_access` (UC-18) and an optional `patient_matching_payload` (UC-15,
+/// identified pull, PHI-bearing, peer-to-peer only, ADR-0024) so the Custodian's dispatch can
+/// decide whether to auto-release or attempt a deterministic FPID match, SCALE-encoded.
 #[allow(clippy::too_many_arguments)]
 pub async fn notify_request_transfer(
     transport: &dyn TransportPort,
@@ -86,12 +88,14 @@ pub async fn notify_request_transfer(
     consumer_org_id: OrganizationId,
     emergency: bool,
     reason_for_access: Option<String>,
+    patient_matching_payload: Option<PatientMatchingPayload>,
 ) -> Result<(), NotifyError> {
     let payload = (
         federation_study_id,
         consumer_org_id,
         emergency,
         reason_for_access,
+        patient_matching_payload,
     )
         .encode();
     let envelope = build_signed_envelope(

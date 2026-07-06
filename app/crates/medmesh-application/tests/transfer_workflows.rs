@@ -51,7 +51,14 @@ async fn request_transfer_notification_records_an_inbound_access_request() {
     seed_org(&pool, consumer_org).await;
     let study_id = FederationStudyId::new_v4();
     let request_id = OperationId::new_v4();
-    let payload = (study_id, consumer_org, false, None::<String>).encode();
+    let payload = (
+        study_id,
+        consumer_org,
+        false,
+        None::<String>,
+        None::<medmesh_core::PatientMatchingPayload>,
+    )
+        .encode();
 
     let returned = handle_request_transfer_notification(&store, request_id, &payload)
         .await
@@ -88,6 +95,7 @@ async fn request_transfer_notification_carries_emergency_and_reason_through() {
         consumer_org,
         true,
         Some("trauma, unresponsive patient".to_string()),
+        None::<medmesh_core::PatientMatchingPayload>,
     )
         .encode();
 

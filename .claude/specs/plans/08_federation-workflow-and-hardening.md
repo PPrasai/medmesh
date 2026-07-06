@@ -355,6 +355,49 @@ shipped behavior and ADR-0025 unresolved.
   `medmesh-node --test '*'` suite re-run with no regressions (same pre-existing tx-pool nonce
   flake as UC-18, confirmed unrelated).
 
+#### T1 sub-breakdown: UC-15 identified pull with patient matching
+
+- **Two safety-critical design forks resolved before implementing (human-approved):**
+  ADR-0048 [SAFETY] (two-person review for a non-deterministic match, enforced in
+  `medmesh-api::admin::post_grants` itself, not just a future Console convention) and the
+  mint-vs-hold open question in `01_use_cases.md` (mint an FPID-only `patients` row pending a
+  later operator link, resolved for the Custodian's matching path specifically -- UC-16's own
+  manifestation remains open). A third schema decision (ADR-0056) covers the concrete columns:
+  `patients.local_patient_id` made nullable, `access_requests` gains
+  `patient_matching_payload`/`match_type`/`matched_by_user`, `access_grants` gains
+  `non_deterministic_match`.
+- **New pieces:** `medmesh_core::patient_matching` (`PatientMatchingPayload`/`NationalId`, with a
+  `.validate()` covering what a plain Rust type can't express structurally -- `sex`'s enum,
+  non-empty strings -- since no JSON-schema-validator library is used anywhere in this codebase);
+  `MatchType` (`medmesh-core::state`); `PatientRepositoryPort`/`SqlitePatientRepository` over
+  `patients`; `AccessRequestStorePort::record_match`. `POST /transfers` gains an optional
+  `patient_matching_payload`, threaded through `notify_request_transfer`'s payload (now 5
+  fields) to the Custodian.
+- **Matching logic (`medmesh-node/src/dispatch.rs`'s `RequestTransfer` handler):** a
+  `national_id` present triggers `auto_match_deterministic` automatically -- looks up
+  `patients` by `(assigning_authority, value)`, mints a fresh FPID-only row if this exact
+  national ID has never been seen (still deterministic: "not seen before" is unambiguous), no
+  operator involved (`matched_by_user: None`). No `national_id` leaves the request unmatched for
+  the operator's new `POST /access-requests/{id}/match` (link an existing FPID or `mint_new`),
+  which is always `NonDeterministic`.
+- **ADR-0048 enforcement:** `post_grants` now checks, when `in_response_to` references a
+  `NonDeterministic`-matched request, that the granting call's acting-user differs from the
+  request's `matched_by_user` -- 400 otherwise. `GrantRow`/`GrantDto` carry
+  `non_deterministic_match` for audit visibility.
+- **Done:** `medmesh-core::patient_matching`'s 5 unit tests (valid/invalid payloads -- satisfies
+  UC-15's "schema-conformance test... valid/invalid matching payloads" acceptance bar, since no
+  JSON-schema-validator library is used in this codebase; a hand-written Rust check mirroring
+  the schema's constraints is this project's established convention); new
+  `medmesh-node/tests/identified_pull.rs` --
+  `deterministic_match_resolves_automatically_and_transfer_completes` (national ID present, no
+  operator action, transfer completes end-to-end) and
+  `non_deterministic_match_requires_a_second_distinct_acting_user` (ADR-0048's gate: same
+  acting-user rejected 400, distinct acting-user succeeds with `non_deterministic_match: true`
+  on the resulting grant). Both passing against the live rebuilt chain (one individually-
+  confirmed-passing instance of the same pre-existing tx-pool nonce flake as UC-17/UC-18 -- a
+  leaked background task from a prior test's `bootstrap()` call in the same process, not fixed
+  here since it predates this session's work and affects every two-node test file equally).
+
 ### T2 — Operational readiness: health, metrics, audit, diagnostics
 - **Precondition:** T1.
 - **Change:** complete `medmesh-api` read endpoints (`/transfers`, `/audit`, `/organizations`,

@@ -217,6 +217,8 @@ pub async fn bootstrap(config: &RawConfig) -> anyhow::Result<BootedNode> {
         Arc::new(medmesh_storage::SqliteInboundShareStore::new(db.clone()));
     let patient_aliases: Arc<dyn medmesh_ports::PatientAliasStorePort> =
         Arc::new(medmesh_storage::SqlitePatientAliasStore::new(db.clone()));
+    let patients: Arc<dyn medmesh_ports::PatientRepositoryPort> =
+        Arc::new(medmesh_storage::SqlitePatientRepository::new(db.clone()));
     let pacs = build_pacs_port(config)?;
 
     // Constructed before `DispatchContext` and shared with `GrantPusher` directly (not via a
@@ -259,6 +261,7 @@ pub async fn bootstrap(config: &RawConfig) -> anyhow::Result<BootedNode> {
         config.sharing.emergency_auto_release,
         config.sharing.reason_for_access_ledger_hash,
         patient_aliases.clone(),
+        patients.clone(),
         pending_inbound_merges.clone(),
         pending_outbound_merges.clone(),
         config.node_identity.organization_id,
@@ -294,6 +297,7 @@ pub async fn bootstrap(config: &RawConfig) -> anyhow::Result<BootedNode> {
         grants,
         push_accept_ttl_ms: config.sharing.push_accept_ttl_ms,
         patient_aliases,
+        patients,
         pending_inbound_merges,
         pending_outbound_merges,
     };

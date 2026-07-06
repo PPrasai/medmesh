@@ -10,8 +10,8 @@
 
 use async_trait::async_trait;
 use medmesh_core::{
-    AccessRequestStatus, FederationPatientId, FederationStudyId, OperationId, OrganizationId,
-    TransferDirection,
+    AccessRequestStatus, FederationPatientId, FederationStudyId, MatchType, OperationId,
+    OrganizationId, PatientMatchingPayload, TransferDirection,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -28,6 +28,14 @@ pub struct AccessRequestRow {
     pub status: AccessRequestStatus,
     /// Acting user (ADR-0032) who created the request; `None` for a system-triggered one.
     pub requested_by_user: Option<String>,
+    /// Demographics carried alongside an identified pull (UC-15, ADR-0023); `None` for an
+    /// ordinary (non-identified) pull.
+    pub patient_matching_payload: Option<PatientMatchingPayload>,
+    /// How `federation_patient_id` was resolved; `None` until matched.
+    pub match_type: Option<MatchType>,
+    /// Acting user who confirmed a `NonDeterministic` match (ADR-0032/ADR-0048); `None` for a
+    /// `Deterministic` match (no human involved) or an unmatched request.
+    pub matched_by_user: Option<String>,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -65,4 +73,16 @@ pub trait AccessRequestStorePort: Send + Sync {
         &self,
         direction: TransferDirection,
     ) -> Result<Vec<AccessRequestRow>, AccessRequestStoreError>;
+
+    /// Records how an identified pull's FPID was resolved (UC-15) -- either automatically
+    /// (`Deterministic`, `matched_by_user: None`) or by an operator's manual confirmation
+    /// (`NonDeterministic`, `matched_by_user: Some`). Does not transition `status` -- matching
+    /// happens independently of the operator's later approve/deny decision.
+    async fn record_match(
+        &self,
+        request_id: OperationId,
+        federation_patient_id: FederationPatientId,
+        match_type: MatchType,
+        matched_by_user: Option<String>,
+    ) -> Result<(), AccessRequestStoreError>;
 }

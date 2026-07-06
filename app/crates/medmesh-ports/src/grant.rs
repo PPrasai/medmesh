@@ -18,6 +18,10 @@ pub struct GrantRow {
     pub status: GrantStatus,
     pub granted_at: String,
     pub emergency: bool,
+    /// ADR-0048 [SAFETY]: this study was released via a non-deterministic (no-national-ID)
+    /// patient match -- flagged so an auditor can find every one without cross-referencing
+    /// `access_requests`.
+    pub non_deterministic_match: bool,
     /// Operator-supplied at grant time (M8 T1, no peer directory service exists yet), never
     /// ledger-carried. Needed to re-address the Consumer when an asynchronous
     /// `AcceptTransfer`/`RejectTransfer` arrives for a grant-first push (ADR-0025, UC-14, task

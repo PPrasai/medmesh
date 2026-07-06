@@ -98,3 +98,14 @@ string_enum!(
         Expired => "EXPIRED",
     }
 );
+
+string_enum!(
+    /// `access_requests.match_type` (UC-15, ADR-0023/ADR-0048): how an identified pull's FPID
+    /// was resolved. `Deterministic` (national ID present) is resolved automatically, no human
+    /// involved; `NonDeterministic` (demographics only) requires an operator's manual
+    /// confirmation and triggers ADR-0048's two-person-review gate at grant time.
+    MatchType {
+        Deterministic => "DETERMINISTIC",
+        NonDeterministic => "NON_DETERMINISTIC",
+    }
+);

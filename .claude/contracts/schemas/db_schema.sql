@@ -82,6 +82,10 @@ CREATE TABLE access_grants (
   revoked_at          TEXT,
   expires_at          TEXT,                       -- optional grant TTL (ADR-0029); NULL = no expiry (v1 default)
   emergency           INTEGER NOT NULL DEFAULT 0, -- break-glass grant (ADR-0028); mirrors AccessGranted.emergency
+  non_deterministic_match INTEGER NOT NULL DEFAULT 0, -- ADR-0048 [SAFETY]: this study was released
+                                                   -- via a non-deterministic (no-national-ID)
+                                                   -- patient match -- flagged so an auditor can find
+                                                   -- every one without cross-referencing access_requests.
   consumer_node_id    TEXT                        -- operator-supplied at grant time (M8 T1, no peer
                                                    -- directory service exists yet), never ledger-carried
                                                    -- (the ledger only knows orgs, not nodes). Needed by the
@@ -186,7 +190,11 @@ CREATE TABLE audit_log (
 -- the ledger.
 CREATE TABLE patients (
   federation_patient_id       TEXT PRIMARY KEY,   -- opaque FPID (also on ledger, StudyRegistered)
-  local_patient_id            TEXT NOT NULL,      -- the org's own MRN/patient id (PHI, local)
+  local_patient_id            TEXT,               -- the org's own MRN/patient id (PHI, local); NULL
+                                                   -- for an FPID-only row minted from an identified
+                                                   -- pull with no prior local record (UC-15) --
+                                                   -- pending a later operator link. UNIQUE below
+                                                   -- still holds: SQLite treats each NULL as distinct.
   national_id_assigning_authority TEXT,           -- issuing scheme/jurisdiction (ADR-0041); PHI-adjacent, local
   national_id_value           TEXT,               -- deterministic match key when present (PHI, local)
   created_at                  TEXT NOT NULL,
@@ -214,6 +222,17 @@ CREATE TABLE access_requests (
   emergency             INTEGER NOT NULL DEFAULT 0,
   status                TEXT NOT NULL CHECK (status IN ('PENDING','APPROVED','DENIED','EXPIRED')),
   requested_by_user     TEXT,                     -- acting user (ADR-0032)
+  patient_matching_payload TEXT,                  -- JSON-serialized PatientMatchingPayload
+                                                   -- (UC-15, ADR-0023); PHI, LOCAL only, peer-to-peer
+                                                   -- carried, never on-ledger (ADR-0024).
+  match_type            TEXT CHECK (match_type IN ('DETERMINISTIC','NON_DETERMINISTIC')),
+                                                   -- NULL until matched. DETERMINISTIC = national_id
+                                                   -- present, resolved automatically; NON_DETERMINISTIC
+                                                   -- = operator manually confirmed from demographics
+                                                   -- (ADR-0048 two-person-review gate applies).
+  matched_by_user       TEXT,                     -- acting user who confirmed a NON_DETERMINISTIC
+                                                   -- match (ADR-0032/ADR-0048); NULL for DETERMINISTIC
+                                                   -- (no human involved) or unmatched.
   created_at            TEXT NOT NULL
 );
 

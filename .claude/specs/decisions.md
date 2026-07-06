@@ -10,6 +10,30 @@ ledger spike). These decisions are binding on the specs, contracts, and plans in
 
 ---
 
+## 2026-07-06 — ADR-0056 — UC-15 schema: patients.local_patient_id nullable, access_requests/access_grants gain matching columns
+- Context: implementing UC-15 (identified pull with matching) needed schema support that didn't
+  exist: `patients.local_patient_id` was `NOT NULL`, which can't represent an FPID-only row
+  minted with no prior local record; `access_requests` had nowhere to persist the
+  peer-to-peer demographics, how the FPID was resolved, or who confirmed a non-deterministic
+  match; `access_grants` had no flag for ADR-0048's audit requirement.
+- Decision (human-approved before implementing): `patients.local_patient_id` changed from
+  `NOT NULL` to nullable (SQLite's `UNIQUE` still holds -- each `NULL` is distinct);
+  `access_requests` gains `patient_matching_payload` (JSON, local PHI), `match_type`
+  (`DETERMINISTIC`/`NON_DETERMINISTIC`, null until matched), and `matched_by_user` (set only for
+  `NON_DETERMINISTIC`); `access_grants` gains `non_deterministic_match` (ADR-0048's audit flag).
+  New `PatientRepositoryPort`/`SqlitePatientRepository` over `patients`; new
+  `AccessRequestStorePort::record_match` to write the resolved FPID + match provenance.
+- Why: minimal schema footprint needed to make the already-existing
+  `patient_matching_payload.schema.json` contract and ADR-0048's safety policy actually
+  implementable, reusing `access_requests.federation_patient_id` (already nullable, already
+  anticipated "may be null until matched") rather than inventing a parallel column.
+- Rules out: a separate "pending matches" table (the existing `access_requests` row already is
+  the pending-decision record for an identified pull; a second table would just duplicate its
+  lifecycle).
+- Status: accepted
+
+---
+
 ## 2026-07-06 — ADR-0055 — `merge_session.schema.json` payloads gain `operation_id` (found before implementation, same bug class as ADR-0050)
 - Context: starting UC-17 (federated patient merge), before writing any Rust code -- the
   pallet's `merge_patients` extrinsic (`app/ledger-node/pallets/medmesh-ledger/src/lib.rs`)
@@ -226,28 +250,31 @@ ledger spike). These decisions are binding on the specs, contracts, and plans in
   as-is since retrofitting it isn't required by any currently-failing test, but a future task
   should add the same grace window there for consistency.
 
-## 2026-07-04 — ADR-0048 — PROPOSED: Non-deterministic patient-match safeguards [SAFETY]
+## 2026-07-06 — ADR-0048 — Non-deterministic patient-match safeguards [SAFETY]: Option A, two-person review
 - Context: UC-15's non-deterministic match path (no national ID; operator confirms from
   demographics) is the system's worst-failure-mode path — a wrong match releases the **wrong
   patient's** imaging to another org (`CONSOLE_design.md` §10.5). ADR-0023 requires the recipient
-  operator to confirm, but nothing beyond a single confirmation is mandated or enforced at the
-  node level.
-- Proposed decision (recommend Option A, **awaiting sign-off**):
-  - **Option A (recommended):** for a match with **no `national_id` present** in the matching
-    payload specifically, the node **requires a second, distinct acting-user identity** from the
-    one that performed the match confirmation before the grant-issuing call succeeds (two-person
-    review, enforced in the admin API, not just a Console UI convention), and flags the resulting
-    `access_grants`/`audit_log` row as a non-deterministic-match grant so an auditor can find
-    every one without cross-referencing (AU-5). Deterministic (national-ID-present) matches are
-    unaffected.
-  - **Option B:** node enforces nothing extra; two-person review is Console-UI-only policy — an
-    operator could bypass it entirely via direct API/curl access.
-  - **Option C:** require two-person review for **all** grants regardless of match determinism —
-    simplest rule, but adds friction to the common, already-safe deterministic case for no gain.
+  operator to confirm, but nothing beyond a single confirmation was mandated or enforced at the
+  node level. Resolved while implementing UC-15 for real (M8 T1), since the grant path needed
+  this decision before it could be built.
+- Decision (Option A, human-approved 2026-07-06): for a match with **no `national_id` present**
+  in the matching payload specifically, the node **requires a second, distinct acting-user
+  identity** from the one that performed the match confirmation before the grant-issuing call
+  succeeds (two-person review, enforced in `medmesh-api::admin::post_grants` itself, not just a
+  future Console UI convention), and flags the resulting `access_grants` row
+  (`non_deterministic_match`) so an auditor can find every one without cross-referencing
+  `access_requests`. Deterministic (national-ID-present) matches are unaffected -- resolved
+  automatically by the dispatch coordinator on receipt, no operator/acting-user involved at all.
 - Why A: targets the safeguard at the actual risk, and enforcing it in the node (not only a
   future Console) means the protection holds even against direct API access.
-- Status: **proposed — awaiting sign-off** [SAFETY]. Do not implement (no two-person-review gate,
-  no schema flag) until signed off — highest-priority item in this batch given the failure mode.
+- Rules out: Option B (Console-UI-only policy, bypassable via direct API/curl access); Option C
+  (two-person review for all grants regardless of match determinism -- adds friction to the
+  common, already-safe deterministic case for no gain).
+- Proven by: `medmesh-node/tests/identified_pull.rs`'s
+  `non_deterministic_match_requires_a_second_distinct_acting_user` -- the same acting-user who
+  confirmed the match is rejected (400) when issuing the grant; a distinct one succeeds and the
+  resulting grant has `non_deterministic_match: true`.
+- Status: accepted.
 
 ## 2026-07-04 — ADR-0047 — PROPOSED: Emergency precedence + safety posture [SAFETY]
 - Context: three related gaps (`CONSOLE_design.md` §10.5/§10.7): (i) a later **normal** grant for
