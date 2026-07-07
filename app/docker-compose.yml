@@ -1,0 +1,131 @@
+# M8 T3 (dev): one-command two-node federation (03_runtime.md). `docker compose up --build`.
+# Secrets come from `.env` (copy `.env.example`), dev dummy values only.
+services:
+  substrate-dev:
+    build: ./ledger-node
+    ports:
+      - "9933:9933"
+      - "9944:9944"
+    command: ["--dev", "--rpc-external", "--rpc-cors=all"]
+    volumes:
+      - substrate-dev-data:/data
+    restart: "no"
+
+  # One-off: registers node-a's and node-b's orgs as Active consortium members (ADR-0007) so
+  # their handshake succeeds -- a fresh --dev chain starts with none. Retries the WS connection
+  # itself (the chain image has no shell/curl for a Docker healthcheck to depend on).
+  chain-seed:
+    build:
+      context: .
+      additional_contexts:
+        contracts: ../.claude/contracts
+    entrypoint: ["/usr/local/bin/seed_members"]
+    environment:
+      MEDMESH_SEED_LEDGER_WS_URL: "ws://substrate-dev:9944"
+      # org_id:ed25519_pubkey_hex pairs, derived from MEDMESH_NODE_PRIVATE_KEY_A/B below (dev
+      # fixed seeds "11"*32 / "42"*32) -- not independent secrets, so committed here directly.
+      MEDMESH_SEED_MEMBERS: "00000000-0000-0000-0000-0000000000a1:d04ab232742bb4ab3a1368bd4615e4e6d0224ab71a016baf8520a332c9778737,00000000-0000-0000-0000-0000000000b1:2152f8d19b791d24453242e15f2eab6cb7cffa7b6a5ed30097960e069881db12"
+    depends_on:
+      substrate-dev:
+        condition: service_started
+    restart: "no"
+
+  orthanc-a:
+    image: orthancteam/orthanc@sha256:83a1f988c9790a8ec018d00bad2d23d29703313e10ec59ecbeb827b5fa8e0aee
+    ports:
+      - "8042:8042"
+    volumes:
+      - orthanc-a-data:/var/lib/orthanc/db
+      # A fixed dev user -- with no RegisteredUsers config, the image creates one with a random
+      # password (unusable by a fixed MEDMESH_PACS_AUTH_TOKEN or the healthcheck below).
+      - ./config/orthanc.json:/etc/orthanc/orthanc.json:ro
+    healthcheck:
+      # No curl/wget in this image -- python3 is present, so the healthcheck uses it directly.
+      test: ["CMD", "python3", "-c", "import sys, urllib.request as u, base64\nr = u.Request('http://localhost:8042/system')\nr.add_header('Authorization', 'Basic ' + base64.b64encode(b'orthanc:orthanc').decode())\nsys.exit(0 if u.urlopen(r, timeout=3).status == 200 else 1)"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    restart: "no"
+
+  orthanc-b:
+    image: orthancteam/orthanc@sha256:83a1f988c9790a8ec018d00bad2d23d29703313e10ec59ecbeb827b5fa8e0aee
+    ports:
+      - "8043:8042"
+    volumes:
+      - orthanc-b-data:/var/lib/orthanc/db
+      - ./config/orthanc.json:/etc/orthanc/orthanc.json:ro
+    healthcheck:
+      # No curl/wget in this image -- python3 is present, so the healthcheck uses it directly.
+      test: ["CMD", "python3", "-c", "import sys, urllib.request as u, base64\nr = u.Request('http://localhost:8042/system')\nr.add_header('Authorization', 'Basic ' + base64.b64encode(b'orthanc:orthanc').decode())\nsys.exit(0 if u.urlopen(r, timeout=3).status == 200 else 1)"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    restart: "no"
+
+  node-a:
+    build:
+      context: .
+      additional_contexts:
+        contracts: ../.claude/contracts
+    environment:
+      MEDMESH_CONFIG_PATH: "/config/node-a.toml"
+      MEDMESH_NODE_PRIVATE_KEY: "${MEDMESH_NODE_PRIVATE_KEY_A}"
+      MEDMESH_ADMIN_API_TOKEN: "${MEDMESH_ADMIN_API_TOKEN_A}"
+      MEDMESH_PACS_AUTH_TOKEN: "${MEDMESH_PACS_AUTH_TOKEN}"
+    volumes:
+      - ./config/node-a.toml:/config/node-a.toml:ro
+      - node-a-data:/data
+    ports:
+      - "9090:9090"
+      - "4001:4001"
+    depends_on:
+      orthanc-a:
+        condition: service_healthy
+      chain-seed:
+        condition: service_completed_successfully
+      node-b:
+        condition: service_healthy
+    restart: "no"
+
+    healthcheck:
+      # Runs inside this container's own network namespace -- reaching its own loopback admin
+      # API is valid even though nothing outside the container can (ADR-0038).
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8080/health"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  node-b:
+    build:
+      context: .
+      additional_contexts:
+        contracts: ../.claude/contracts
+    environment:
+      MEDMESH_CONFIG_PATH: "/config/node-b.toml"
+      MEDMESH_NODE_PRIVATE_KEY: "${MEDMESH_NODE_PRIVATE_KEY_B}"
+      MEDMESH_ADMIN_API_TOKEN: "${MEDMESH_ADMIN_API_TOKEN_B}"
+      MEDMESH_PACS_AUTH_TOKEN: "${MEDMESH_PACS_AUTH_TOKEN}"
+    volumes:
+      - ./config/node-b.toml:/config/node-b.toml:ro
+      - node-b-data:/data
+    ports:
+      - "9091:9091"
+      - "4002:4002"
+    depends_on:
+      orthanc-b:
+        condition: service_healthy
+      chain-seed:
+        condition: service_completed_successfully
+    restart: "no"
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8081/health"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+volumes:
+  node-a-data:
+  node-b-data:
+  orthanc-a-data:
+  orthanc-b-data:
+  substrate-dev-data:

@@ -1,0 +1,9 @@
+# CLAUDE.md §5c: mandatory from day one -- keeps the host's target/ (platform-specific build
+# artifacts) and any local state out of the build context.
+**/target
+**/.data
+**/spool
+**/.env*
+!.env.example
+.git
+ledger-node/target

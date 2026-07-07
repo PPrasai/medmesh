@@ -482,7 +482,7 @@ shipped behavior and ADR-0025 unresolved.
   inspection). Full gate green (fmt, clippy, unit, integration incl. every live-ledger-gated test,
   placeholder scan).
 
-### T3 — Containerization + one-command up + smoke (03_runtime)
+### T3 — Containerization + one-command up + smoke (03_runtime) — **DONE**
 - **Precondition:** T1.
 - **Change:** author `app/docker-compose.yml` (dev) and `app/docker-compose.prod.yml` (prod
   parity: TLS/proxy, no debug ports, env secrets) and `app/.env.example` with every variable from
@@ -497,6 +497,36 @@ shipped behavior and ADR-0025 unresolved.
   The future Console + Console API get their own service(s) added to **both** compose files
   under the parity rule (CLAUDE.md §5c) **when they're built** (ADR-0022) — not a placeholder
   service now.
+- **Status:** `app/Dockerfile` (multi-stage, pinned `rust:1.96.1-slim`/`debian:trixie-slim`),
+  `app/docker-compose.yml` (dev: node-a/node-b, orthanc-a/orthanc-b pinned by digest, a real
+  `--dev` Substrate chain built from `app/ledger-node`, a one-off `chain-seed` service seeding
+  consortium membership), `app/docker-compose.prod.yml` (parity: named volumes, `restart:
+  unless-stopped`, no `.env` file, real healthchecks, no debug/metrics ports published), and
+  `app/.env.example` (dev secrets as real `KEY=value` lines; prod's env vars documented as
+  comments only, to avoid a real bug found while testing this file -- see below). The literal
+  acceptance command passes: both nodes reach `{"mode":"READY", "peers":1, ...}`.
+  **Three real, previously-invisible bugs found and fixed via actually running this (per
+  CLAUDE.md §5c's "Docker T0" guardrail), all recorded as ADRs:**
+  1. (ADR-0060, human-approved) `admin_api.bind_addr` can't be host-reachable at all today
+     without a config/validation change (loopback-or-TLS, and TLS is unconditionally rejected
+     until T3a) -- kept loopback-only, the boot smoke check runs `docker compose exec node-a
+     curl ...` inside the container's own namespace instead of from the host shell.
+  2. (ADR-0061, human-approved before implementing) `medmesh-storage`'s schema `include_str!`
+     reaches outside the Docker build context into `.claude/contracts/` -- fixed via a second
+     named build context (`additional_contexts: {contracts: ../.claude/contracts}`), not a
+     widened primary context or a duplicated schema file.
+  3. (ADR-0062) `medmesh-ledger` used `subxt`'s `from_url` (rejects non-`localhost` `ws://`),
+     breaking any real deployment referencing the ledger by a Compose service name or private
+     hostname -- switched to `from_insecure_url` (still accepts `wss://`).
+  4. (ADR-0063) `medmesh-transport`'s `SwarmBuilder` had no DNS resolution wired, so a
+     `/dns4/<host>/...` bootstrap multiaddr (Compose service names, real prod hostnames per
+     ADR-0039) failed to dial *completely silently* (`peers` stuck at 0, nothing in the logs) --
+     added libp2p's `dns` feature + `.with_dns()`.
+  The `./verify.sh` gate now includes the Docker build+boot+health smoke check (`--env-file
+  .env.example`, deterministic dummy values, teardown via a trap); ran end-to-end and printed
+  `verify: OK`, confirmed once with the manually-run live-ledger test container
+  (`medmesh-ledger-test-t1g`) stopped first to free ports 9933/9944 (documented as the same
+  class of pre-existing environmental port/nonce interaction as the tx-pool flake).
 
 ### T3a — Admin API TLS/mTLS reverse-proxy sidecar (ADR-0038)
 - **Precondition:** T3.

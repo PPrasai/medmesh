@@ -50,6 +50,15 @@ pub fn build_swarm(
             libp2p::yamux::Config::default,
         )
         .map_err(|e| Error::Build(e.to_string()))?
+        // A bootstrap multiaddr naming a DNS host (a Docker Compose service name, a real
+        // hostname per ADR-0039's "directly dialable" requirement) is otherwise silently
+        // undialable: the raw TCP transport has no `/dns4/`/`/dns6/` component support at all,
+        // and a dial against an address it can't resolve fails synchronously with nothing
+        // logged (`node_loop.rs`'s `let _ = swarm.dial(...)`), never even reaching the event
+        // loop as a visible `OutgoingConnectionError` -- found wiring M8 T3's Docker topology,
+        // whose bootstrap_peers reference each other by Compose service name.
+        .with_dns()
+        .map_err(|e| Error::Build(e.to_string()))?
         .with_behaviour(|_key| MedMeshBehaviour {
             control: request_response::Behaviour::<ControlCodec>::new(
                 [(CONTROL_PROTOCOL, request_response::ProtocolSupport::Full)],

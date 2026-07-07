@@ -71,7 +71,13 @@ impl SubstrateLedger {
     /// composition root, prefer `connect_in_background` (UC-9: startup must not block on the
     /// consortium chain being up).
     pub async fn connect(url: &str, org_signing_key: SigningKey) -> Result<Self, LedgerError> {
-        let client = OnlineClient::<SubstrateConfig>::from_url(url)
+        // `from_insecure_url` (not `from_url`): plain `ws://` to a non-localhost host (a Docker
+        // service name, a private-network validator) is a legitimate deployment shape this
+        // project never restricted to TLS -- `from_url`'s "insecure URL" rejection is subxt's
+        // own opinionated default, not a MedMesh security requirement (`07_security.md` has no
+        // such rule; `MEDMESH_TLS_CERT_PATH` covers the admin API, not ledger RPC). Still accepts
+        // `wss://` for an operator who wants it.
+        let client = OnlineClient::<SubstrateConfig>::from_insecure_url(url)
             .await
             .map_err(|e| {
                 tracing::error!(error = %e, url, "failed to connect to the consortium ledger");
@@ -119,7 +125,7 @@ async fn reconnect_loop(ledger: Arc<SubstrateLedger>) {
     loop {
         let disconnected = ledger.client.read().await.is_none();
         if disconnected {
-            match OnlineClient::<SubstrateConfig>::from_url(&ledger.url).await {
+            match OnlineClient::<SubstrateConfig>::from_insecure_url(&ledger.url).await {
                 Ok(client) => {
                     tracing::info!(url = %ledger.url, "connected to the consortium ledger");
                     *ledger.client.write().await = Some(client);

@@ -1,0 +1,72 @@
+# M8 T3: dev two-node federation (03_runtime.md), node-b. Baked/mounted into the container;
+# carries no secrets (both key sources are env_var indirections, materialized from the
+# environment at startup -- ADR-0011/ADR-0012).
+[node_identity]
+node_id = "00000000-0000-0000-0000-0000000b0001"
+organization_id = "00000000-0000-0000-0000-0000000000b1"
+[node_identity.node_private_key_source]
+env_var = "MEDMESH_NODE_PRIVATE_KEY"
+
+[networking]
+network_id = "medmesh-dev-network"
+listen_addresses = ["/ip4/0.0.0.0/tcp/4002"]
+# node-b boots without a bootstrap peer of its own -- node-a dials in (compose start order via
+# `depends_on`); no peer directory service exists yet, same as every M8 T1 two-node test.
+bootstrap_peers = []
+connection_timeout_ms = 5000
+heartbeat_interval_ms = 15000
+
+[transport_limits]
+max_concurrent_transfers = 8
+chunk_size_min_bytes = 65536
+chunk_size_max_bytes = 1048576
+spool_directory_path = "/data/spool"
+
+[pacs]
+backend_type = "orthanc"
+base_url = "http://orthanc-b:8042"
+timeout_ms = 5000
+[pacs.auth_token_source]
+env_var = "MEDMESH_PACS_AUTH_TOKEN"
+
+[ledger]
+rpc_url = "http://substrate-dev:9933"
+ws_url = "ws://substrate-dev:9944"
+poll_interval_ms = 1000
+max_retries = 5
+retry_backoff_ms = 500
+
+[storage]
+sqlite_path = "/data/medmesh.sqlite"
+migration_directory = "unused"
+enable_wal_mode = true
+
+[observability]
+log_level = "INFO"
+log_format = "pretty"
+metrics_enabled = true
+metrics_bind_addr = "0.0.0.0:9091"
+
+[admin_api]
+# Loopback-only (ADR-0038): see node-a.toml's comment -- identical reasoning.
+bind_addr = "127.0.0.1:8081"
+[admin_api.token_source]
+env_var = "MEDMESH_ADMIN_API_TOKEN"
+
+[security]
+tls_enabled = false
+
+[workflow]
+retry_limit = 5
+timeout_ms = 30000
+pending_operation_retry_interval_ms = 5000
+
+[feature_flags]
+enable_transfer_engine = true
+enable_ledger_sync = true
+enable_audit_streaming = false
+
+[sharing]
+push_accept_ttl_ms = 3600000
+emergency_auto_release = false
+reason_for_access_ledger_hash = false

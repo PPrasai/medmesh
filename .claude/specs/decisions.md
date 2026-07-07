@@ -10,6 +10,103 @@ ledger spike). These decisions are binding on the specs, contracts, and plans in
 
 ---
 
+## 2026-07-07 — ADR-0063 — libp2p gains the `dns` feature: bootstrap multiaddrs can name a host, not just a raw IP
+- Context: M8 T3's Docker Compose topology addresses node-b from node-a via
+  `/dns4/node-b/tcp/4002/p2p/<PeerId>` (a Compose service name -- container IPs aren't stable
+  across recreations). `medmesh-transport::build_swarm`'s `SwarmBuilder` only had `.with_tcp(...)`
+  wired (no DNS resolution), so the raw TCP transport can't parse a `/dns4/` component at all --
+  the dial fails synchronously and *completely silently*: `node_loop.rs`'s `let _ =
+  swarm.dial(...)` discards the synchronous error, and a transport-unsupported failure never
+  even reaches the event loop as a visible `OutgoingConnectionError`. `peers` stayed `0` forever
+  with nothing in the logs to explain why.
+- Decision: added the `dns` feature to the pinned `libp2p = "=0.56.0"` dependency and
+  `.with_dns()` to the `SwarmBuilder` chain in `build_swarm` (`crates/medmesh-transport/src/
+  swarm.rs`), right after `.with_tcp(...)`.
+- Why: this isn't Docker-specific -- ADR-0039 already documents that a real prod bootstrap peer
+  is "a public IP+open port, or a private link/VPN/WireGuard overlay," and operators generally
+  reference peers by hostname (DNS entries change less than IPs). Every existing test used
+  `127.0.0.1` bootstrap addresses, which is exactly why this gap was invisible until Docker
+  Compose's service-name addressing exercised it for the first time (CLAUDE.md §5c: "Docker T0
+  ... structural failures surface only in the container").
+- Rules out: hardcoding container IPs via Compose's static `ipv4_address` (works, but doesn't
+  fix the underlying gap a real DNS-addressed prod bootstrap peer would still hit).
+- Status: accepted
+
+---
+
+## 2026-07-07 — ADR-0062 — `medmesh-ledger` uses `OnlineClient::from_insecure_url`, not `from_url`
+- Context: M8 T3's dev compose points every node at `ws://substrate-dev:9944` (a Compose service
+  name, not `localhost`). `subxt::OnlineClient::from_url` rejects any `ws://`/`http://` URL whose
+  host isn't `localhost`/`127.0.0.1` with `Error::Rpc(InsecureUrl(..))` -- its own opinionated
+  safety default, not a check either the pallet or any MedMesh spec asks for. Every existing
+  ledger test connects via `127.0.0.1`, so this was invisible until the compose topology used a
+  real service name for the first time.
+- Decision: `SubstrateLedger::connect`/`connect_in_background`'s reconnect loop
+  (`crates/medmesh-ledger/src/lib.rs`) and the new `seed_members` bin both now call
+  `OnlineClient::from_insecure_url` instead of `from_url`. `from_insecure_url` still accepts
+  `wss://` -- it only *stops rejecting* plain `ws://` to a non-localhost host; nothing about the
+  actual connection changes for an operator who supplies a `wss://` URL.
+- Why: no MedMesh spec requires TLS on the ledger RPC connection (`07_security.md` describes
+  none; `03_runtime.md`'s `MEDMESH_TLS_CERT_PATH` covers the admin API); a plain `ws://` to a
+  private Docker network or an internal validator endpoint is a legitimate, common deployment
+  shape this project never restricted. `from_url`'s rejection is a client-library-level safety
+  net for public-internet endpoints, not a MedMesh security requirement.
+- Rules out: forcing `wss://` for every deployment (would require standing up TLS termination in
+  front of every dev/CI Substrate node for no security requirement this project actually states).
+- Status: accepted
+
+---
+
+## 2026-07-07 — ADR-0061 — Docker build supplies `.claude/contracts` as a second named build context, not a widened primary context
+- Context: `medmesh-storage::migrate` embeds the schema via
+  `include_str!("../../../../.claude/contracts/schemas/db_schema.sql")` -- a path that reaches
+  outside `app/` (the natural Docker build context for `app/Dockerfile`) into the repo-root
+  `.claude/contracts/` directory, the contracts' single source of truth (CLAUDE.md §1). A build
+  with `context: app/` fails: `couldn't read ".../.claude/contracts/schemas/db_schema.sql": No
+  such file or directory` -- Docker cannot `COPY` from outside its build context.
+- Decision (human-approved before implementing): rather than widening the primary build context
+  to the repo root (pulls in the whole repo, including `.claude/spikes`, `.git`, specs, etc., and
+  contradicts "the repo root is scaffolding only," CLAUDE.md §4) or duplicating `db_schema.sql`
+  into `app/` (violates "one source of truth," CLAUDE.md §5), `docker-compose.yml`/`docker-
+  compose.prod.yml`'s `build.additional_contexts: {contracts: ../.claude/contracts}` supplies it
+  as a second named context; `app/Dockerfile` does `COPY --from=contracts . /.claude/contracts`
+  before the cargo build step, landing the file at the exact absolute path (`/.claude/contracts/
+  schemas/db_schema.sql`) the 4-level-up relative `include_str!` resolves to from `/build/crates/
+  medmesh-storage/src/`.
+- Why: keeps the contracts directory a single, un-duplicated source of truth reachable from
+  Docker without smuggling the entire repo root into the build context.
+- Rules out: widening the primary context to repo root; copying/vendoring the schema file into
+  `app/`; moving `db_schema.sql` itself (a `.claude/contracts/` file, out of scope for a
+  build-tooling fix).
+- Status: accepted
+
+---
+
+## 2026-07-07 — ADR-0060 — M8 T3 admin API stays loopback-only in Docker; smoke check runs inside the container
+- Context: `medmesh-config`'s validator hard-rejects any `admin_api.bind_addr` that isn't
+  `127.0.0.1`/`::1`/`localhost` unless `security.tls_enabled=true` -- and `tls_enabled=true` is
+  itself *unconditionally* rejected (ADR-0038: no TLS-terminating proxy exists until T3a). A
+  container process must bind `0.0.0.0` to be reachable via Docker's `-p` port mapping or from
+  another container; a loopback-only bind is reachable only via `docker exec` into that same
+  container's own network namespace. As written, no config can make the admin API host-reachable
+  today -- which is exactly what `03_runtime.md` already says in prose ("until [T3a] lands,
+  exposing the admin API beyond loopback has no supported secure path").
+- Decision (human-approved before implementing): `admin_api.bind_addr` stays `127.0.0.1:808x` in
+  both `docker-compose.yml` and `docker-compose.prod.yml` -- no config/validation change. The
+  boot smoke check (`.claude/scripts/verify.sh`, and this project's own manual verification) runs
+  `docker compose exec node-a curl -fsS http://127.0.0.1:8080/health` (inside the container's own
+  namespace) instead of curling from a plain host shell. The admin port is never published to the
+  host via `ports:` until T3a adds the proxy sidecar.
+- Why: zero contract/validation changes, and matches ADR-0038's already-stated intent exactly --
+  the alternative (an explicit `security.allow_insecure_bind`-style opt-in) is a real contract
+  change that reduces the safety margin ADR-0038 intentionally built in, for a T3 acceptance bar
+  that doesn't actually require host-side reachability.
+- Rules out: binding `0.0.0.0` and loosening `is_loopback_bind`; a new insecure-bind opt-in flag
+  (deferred -- would need its own sign-off if a future milestone genuinely needs it).
+- Status: accepted
+
+---
+
 ## 2026-07-07 — ADR-0059 — M8 T2 metrics: `metrics`/`metrics-exporter-prometheus`, minimal set, own port
 - Context: T2's plan entry calls for "metrics on the separate bound port," but no schema, ADR, or
   prior art pins the format or which metrics to expose -- `03_runtime.md` only reserves a port

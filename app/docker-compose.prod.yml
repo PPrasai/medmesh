@@ -1,0 +1,74 @@
+# M8 T3 (prod): `docker compose -f docker-compose.prod.yml up -d`. Each org runs one node
+# against its own Orthanc and a real Substrate validator (03_runtime.md) -- those are the org's
+# existing infrastructure, not services this file owns; only the MedMesh node itself is here.
+# No `.env` file: every secret below is injected by the environment/secrets manager at deploy
+# time (ADR-0011/ADR-0012). The two services below are a two-org demonstration of the same
+# image; a real single-org deployment runs just one.
+services:
+  node-a:
+    build:
+      context: .
+      additional_contexts:
+        contracts: ../.claude/contracts
+    image: medmesh-node:latest
+    restart: unless-stopped
+    environment:
+      MEDMESH_NODE_ID: "${MEDMESH_NODE_ID_A}"
+      MEDMESH_ORGANIZATION_ID: "${MEDMESH_ORGANIZATION_ID_A}"
+      MEDMESH_NODE_PRIVATE_KEY: "${MEDMESH_NODE_PRIVATE_KEY_A}"
+      MEDMESH_ADMIN_API_TOKEN: "${MEDMESH_ADMIN_API_TOKEN_A}"
+      MEDMESH_PACS_BASE_URL: "${MEDMESH_PACS_BASE_URL_A}"
+      MEDMESH_PACS_AUTH_TOKEN: "${MEDMESH_PACS_AUTH_TOKEN_A}"
+      MEDMESH_LEDGER_RPC_URL: "${MEDMESH_LEDGER_RPC_URL_A}"
+      MEDMESH_LEDGER_WS_URL: "${MEDMESH_LEDGER_WS_URL_A}"
+      MEDMESH_LISTEN_ADDRS: "${MEDMESH_LISTEN_ADDRS_A:-/ip4/0.0.0.0/tcp/4001}"
+      MEDMESH_LOG_LEVEL: "${MEDMESH_LOG_LEVEL:-INFO}"
+      # MEDMESH_BOOTSTRAP_PEERS deliberately not set here: an empty value would set
+      # bootstrap_peers to `[""]` (a malformed multiaddr), not `[]` -- the baked config's own
+      # `bootstrap_peers = []` already covers "no peer yet" correctly. An operator adds
+      # MEDMESH_BOOTSTRAP_PEERS to their real environment injection once a real peer's PeerId
+      # is known (no peer directory service exists yet, ADR-0039).
+    volumes:
+      - node-a-data:/data
+    # Peer transport (libp2p Noise) must be internet-reachable for real remote orgs to dial in
+    # (ADR-0039) -- unlike the admin API/metrics, this is meant to be publicly exposed.
+    ports:
+      - "4001:4001"
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8080/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
+  node-b:
+    build:
+      context: .
+      additional_contexts:
+        contracts: ../.claude/contracts
+    image: medmesh-node:latest
+    restart: unless-stopped
+    environment:
+      MEDMESH_NODE_ID: "${MEDMESH_NODE_ID_B}"
+      MEDMESH_ORGANIZATION_ID: "${MEDMESH_ORGANIZATION_ID_B}"
+      MEDMESH_NODE_PRIVATE_KEY: "${MEDMESH_NODE_PRIVATE_KEY_B}"
+      MEDMESH_ADMIN_API_TOKEN: "${MEDMESH_ADMIN_API_TOKEN_B}"
+      MEDMESH_PACS_BASE_URL: "${MEDMESH_PACS_BASE_URL_B}"
+      MEDMESH_PACS_AUTH_TOKEN: "${MEDMESH_PACS_AUTH_TOKEN_B}"
+      MEDMESH_LEDGER_RPC_URL: "${MEDMESH_LEDGER_RPC_URL_B}"
+      MEDMESH_LEDGER_WS_URL: "${MEDMESH_LEDGER_WS_URL_B}"
+      MEDMESH_LISTEN_ADDRS: "${MEDMESH_LISTEN_ADDRS_B:-/ip4/0.0.0.0/tcp/4001}"
+      MEDMESH_LOG_LEVEL: "${MEDMESH_LOG_LEVEL:-INFO}"
+      # See node-a's comment above re: MEDMESH_BOOTSTRAP_PEERS being intentionally absent.
+    volumes:
+      - node-b-data:/data
+    ports:
+      - "4002:4001"
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8080/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
+volumes:
+  node-a-data:
+  node-b-data:
