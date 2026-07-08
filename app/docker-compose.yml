@@ -30,6 +30,16 @@ services:
         condition: service_started
     restart: "no"
 
+  # M8 T3a (dev only): a throwaway CA + server + client cert, generated once into a shared
+  # volume. Real prod certs come from the environment/secrets manager instead (ADR-0011).
+  gen-certs:
+    image: alpine@sha256:d9e853e87e55526f6b2917df91a2115c36dd7c696a35be12163d44e6e2a4b6bc
+    entrypoint: ["/bin/sh", "-c", "apk add --no-cache openssl >/dev/null && /scripts/gen-certs.sh"]
+    volumes:
+      - ./proxy/gen-certs.sh:/scripts/gen-certs.sh:ro
+      - certs:/certs
+    restart: "no"
+
   orthanc-a:
     image: orthancteam/orthanc@sha256:83a1f988c9790a8ec018d00bad2d23d29703313e10ec59ecbeb827b5fa8e0aee
     ports:
@@ -78,6 +88,9 @@ services:
     ports:
       - "9090:9090"
       - "4001:4001"
+      # M8 T3a: proxy-a shares this service's network namespace (network_mode: service:node-a),
+      # so its TLS listener's port is published here, not on proxy-a itself.
+      - "8443:443"
     depends_on:
       orthanc-a:
         condition: service_healthy
@@ -111,6 +124,7 @@ services:
     ports:
       - "9091:9091"
       - "4002:4002"
+      - "8444:443"
     depends_on:
       orthanc-b:
         condition: service_healthy
@@ -123,7 +137,38 @@ services:
       timeout: 5s
       retries: 10
 
+  # M8 T3a: TLS-terminating reverse-proxy sidecar (ADR-0038) -- shares node-a's network
+  # namespace so it can reach the node's loopback admin API directly, the way a real sidecar
+  # would. `network_mode: service:node-a` means this container's own `ports:`/`networks:` are
+  # not used; node-a's `ports:` entry (8443:443) publishes this proxy's listener.
+  proxy-a:
+    image: nginx@sha256:65645c7bb6a0661892a8b03b89d0743208a18dd2f3f17a54ef4b76fb8e2f2a10
+    network_mode: "service:node-a"
+    volumes:
+      - ./proxy/nginx.dev-a.conf:/etc/nginx/nginx.conf:ro
+      - certs:/certs:ro
+    depends_on:
+      node-a:
+        condition: service_healthy
+      gen-certs:
+        condition: service_completed_successfully
+    restart: "no"
+
+  proxy-b:
+    image: nginx@sha256:65645c7bb6a0661892a8b03b89d0743208a18dd2f3f17a54ef4b76fb8e2f2a10
+    network_mode: "service:node-b"
+    volumes:
+      - ./proxy/nginx.dev-b.conf:/etc/nginx/nginx.conf:ro
+      - certs:/certs:ro
+    depends_on:
+      node-b:
+        condition: service_healthy
+      gen-certs:
+        condition: service_completed_successfully
+    restart: "no"
+
 volumes:
+  certs:
   node-a-data:
   node-b-data:
   orthanc-a-data:

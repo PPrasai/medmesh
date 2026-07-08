@@ -134,7 +134,7 @@ pub async fn run_node(
                             }
                             request_response::Message::Response { request_id, response } => {
                                 if let Some(peer_id) = pending_handshakes.remove(&request_id) {
-                                    handle_outbound_handshake_response(peer_id, response, &mut peers, &mut node_index, ctx).await;
+                                    handle_outbound_handshake_response(swarm, peer_id, response, &mut peers, &mut node_index, ctx).await;
                                 } else if let Some(respond) = pending_sends.remove(&request_id) {
                                     let _ = respond.send(decode_message_ack(&response));
                                 }
@@ -295,6 +295,14 @@ async fn handle_inbound_request(
                         .behaviour_mut()
                         .control
                         .send_response(channel, response.encode());
+                    // A rejection alone leaves the underlying connection open with nothing to
+                    // ever retry it (found via M8 T3a's real Docker startup-timing race: a
+                    // rejection caused by transient state -- e.g. `org_membership_active` not
+                    // yet visible because the checking side's own ledger connection hasn't
+                    // finished establishing -- would otherwise strand the peer at `peers: 0`
+                    // forever). Closing it here reuses the already-tested `ConnectionClosed` ->
+                    // `redial_or_forget` path so a transient rejection self-heals.
+                    let _ = swarm.disconnect_peer_id(peer);
                 }
             }
         }
@@ -317,6 +325,7 @@ async fn handle_inbound_request(
 }
 
 async fn handle_outbound_handshake_response(
+    swarm: &mut Swarm<MedMeshBehaviour>,
     peer_id: PeerId,
     response: Vec<u8>,
     peers: &mut HashMap<PeerId, PeerEntry>,
@@ -324,9 +333,15 @@ async fn handle_outbound_handshake_response(
     ctx: &LifecycleContext<'_>,
 ) {
     let Ok(ControlResponse::Handshake(bytes)) = ControlResponse::decode(&mut &response[..]) else {
+        let _ = swarm.disconnect_peer_id(peer_id);
         return;
     };
     let Ok(HandshakeResponse::Accepted(signed)) = HandshakeResponse::decode(&mut &bytes[..]) else {
+        // Covers both a malformed response and an explicit `Rejected` -- either way the peer
+        // considers the handshake failed, so this side must not leave the connection open with
+        // no path back to `redial_or_forget` (mirrors the fix in `handle_inbound_request`'s
+        // rejection branch).
+        let _ = swarm.disconnect_peer_id(peer_id);
         return;
     };
 
@@ -338,6 +353,8 @@ async fn handle_outbound_handshake_response(
 
     if validate_handshake(check).is_ok() {
         mark_ready(peers, node_index, peer_id, &signed, ctx).await;
+    } else {
+        let _ = swarm.disconnect_peer_id(peer_id);
     }
 }
 

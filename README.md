@@ -12,14 +12,15 @@ public blockchain.
 
 ## Status
 
-**Milestone 1 (Foundation) complete** — the 12-crate Cargo workspace, the machine-checked
-dependency graph, `medmesh-core`'s domain vocabulary, `medmesh-config` resolution/validation,
-`medmesh-storage` schema migrations, and `medmesh-node` startup with a working `/health`
-endpoint are implemented and gate-green. Milestones 2–8 (peer networking, the federation
-protocol, application workflows, PACS/ledger adapters, study transfer, and the full
-end-to-end workflow + containerized runtime) are not yet built, so the node currently only
-ever reports `LOCAL_ONLY` — there are no peer, PACS, or ledger connections to be `READY`
-against yet.
+**Milestones 1–7 complete**, plus Milestone 8's T1–T3a: the 12-crate Cargo workspace; peer
+networking (libp2p, Noise-authenticated handshake); the federation protocol (envelopes,
+signatures, replay/idempotency); application workflows against real ports; the Orthanc/DICOMweb
+PACS adapter; streaming study transfer with resume + integrity verification; the real Substrate
+consortium ledger adapter; every ★ critical flow (UC-1..UC-9, UC-14..UC-18) proven end-to-end on
+real two/three-node wiring; operational readiness (`/audit`, `/organizations`, `/transfers`, a
+real Health Monitor, Prometheus metrics); and full containerization — a one-command two-node
+dev federation plus a TLS/mTLS reverse-proxy sidecar in front of each node's admin API. Remaining:
+Milestone 8's T4 (security review + key lifecycle checks) and T5 (final hardening).
 
 The full, self-consistent specification lives under `.claude/` and is authoritative; the
 numbered design docs at the repo root (`0_*.md` … `8_Handoff_Pack.md`) are the original input,
@@ -37,14 +38,42 @@ Implementation code lives under `app/` (a Cargo workspace); the repo root is sca
 
 ## How to run today
 
-Containerized two-node compose (`app/docker-compose.yml`) lands in Milestone 8. Today, a
-single node runs directly via Cargo once its required config/env is in place (see
-`.claude/specs/03_runtime.md` for the full variable list):
+**One-command two-node dev federation:**
+
+```bash
+cd app
+cp .env.example .env    # dev dummy secrets; never commit real values
+docker compose up --build
+```
+
+Brings up two MedMesh nodes, their own Orthanc, a real `--dev` Substrate chain, and a TLS
+reverse-proxy sidecar per node. Since the admin API stays loopback-only until an operator's own
+TLS proxy is in front of it (ADR-0038), check health from inside the node's container:
+
+```bash
+docker compose exec node-a curl -fsS http://127.0.0.1:8080/health
+# -> {"mode":"READY","orthanc":"up","ledger":"up","peers":1}
+```
+
+...or through the dev TLS proxy (self-signed cert, generated once by the `gen-certs` service into
+the `certs` volume):
+
+```bash
+docker run --rm --network container:app-node-a-1 -v app_certs:/certs curlimages/curl \
+  -fsS --cacert /certs/ca.crt https://127.0.0.1:443/health
+```
+
+`docker compose -f docker-compose.prod.yml up -d` runs the production topology (named volumes,
+`restart: unless-stopped`, mTLS-enforcing proxy, no `.env` file — every secret comes from the
+environment/secrets manager; see `.claude/specs/03_runtime.md`'s variable table).
+
+A single node can still run directly via Cargo for quick iteration (see
+`.claude/specs/03_runtime.md` for the full config/env variable list):
 
 ```bash
 cd app
 cargo run -p medmesh-node
-curl -fsS 127.0.0.1:8080/health    # -> 200, {"mode":"LOCAL_ONLY","orthanc":"down","ledger":"down","peers":0}
+curl -fsS 127.0.0.1:8080/health
 ```
 
 ## Where things live

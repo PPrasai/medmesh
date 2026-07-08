@@ -10,6 +10,42 @@ ledger spike). These decisions are binding on the specs, contracts, and plans in
 
 ---
 
+## 2026-07-08 — ADR-0064 — A rejected handshake now disconnects the peer, so the existing redial logic can retry it
+- Context: M8 T3a's Docker Compose dev smoke test exposed a real, previously-invisible P2P
+  lifecycle bug: node-a (the side with a configured `bootstrap_peers` entry) dials node-b
+  essentially immediately at swarm startup, which can complete a full handshake round-trip
+  before node-a's own `SubstrateLedger::connect_in_background` has finished connecting. When
+  that happens, node-a's `is_active_member(node-b's org)` membership check conservatively
+  returns `false`, so `validate_handshake` rejects a perfectly valid handshake response.
+  `handle_inbound_request`'s `Err(rejection)` branch and `handle_outbound_handshake_response`'s
+  failure paths (decode failure, non-`Accepted` response, `validate_handshake` failure) only
+  ever sent a `Rejected` control response (or silently returned) -- none of them closed the
+  underlying connection. Since `redial_or_forget` (the only place that retries a bootstrap dial)
+  is wired solely to `SwarmEvent::ConnectionClosed`/`OutgoingConnectionError`, a rejected-but-
+  still-open connection never retried: node-a was reproducibly stuck at `{"mode":"LOCAL_ONLY",
+  "peers":0}` forever, confirmed across multiple fresh `docker compose down -v && up` cycles
+  (ruling out stale-volume state). Every existing test used `127.0.0.1` with mocked/near-zero-
+  latency ledgers, which is exactly why this startup race was invisible until real Docker
+  container-to-container timing exercised it (CLAUDE.md §5c: "Docker T0 ... structural failures
+  surface only in the container").
+- Decision (human-approved): on every handshake-rejection path in both `handle_inbound_request`
+  and `handle_outbound_handshake_response` (`crates/medmesh-transport/src/node_loop.rs`), call
+  `swarm.disconnect_peer_id(peer)` after the rejection is otherwise handled. This reuses the
+  already-tested `ConnectionClosed` -> `redial_or_forget` path unchanged -- no new retry
+  machinery, no timing/backoff tuning.
+- Why: the smallest correct fix. A transient rejection (a genuine startup race, not a real
+  membership/signature/network-id violation) should self-heal within one redial cycle instead
+  of leaving the peer stuck forever with no recovery path. Confirmed via `cargo test -p
+  medmesh-transport` (all pre-existing handshake/reconnection tests still pass unchanged) and
+  two independent fresh `docker compose down -v && up` cycles, both reaching `{"mode":"READY",
+  "peers":1}` on both nodes reliably.
+- Rules out: adding a fixed startup delay before node-a's bootstrap dial (papers over the race
+  instead of fixing the missing retry path, and would still fail under different timing); adding
+  a bespoke rejection-specific retry timer (duplicates logic `redial_or_forget` already has).
+- Status: accepted
+
+---
+
 ## 2026-07-07 — ADR-0063 — libp2p gains the `dns` feature: bootstrap multiaddrs can name a host, not just a raw IP
 - Context: M8 T3's Docker Compose topology addresses node-b from node-a via
   `/dns4/node-b/tcp/4002/p2p/<PeerId>` (a Compose service name -- container IPs aren't stable

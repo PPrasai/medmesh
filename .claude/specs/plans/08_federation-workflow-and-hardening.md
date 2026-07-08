@@ -528,7 +528,7 @@ shipped behavior and ADR-0025 unresolved.
   (`medmesh-ledger-test-t1g`) stopped first to free ports 9933/9944 (documented as the same
   class of pre-existing environmental port/nonce interaction as the tx-pool flake).
 
-### T3a — Admin API TLS/mTLS reverse-proxy sidecar (ADR-0038)
+### T3a — Admin API TLS/mTLS reverse-proxy sidecar (ADR-0038) — **DONE**
 - **Precondition:** T3.
 - **Change:** add a reverse-proxy service (nginx/caddy/envoy) in front of each node's admin API
   in **both** compose files (§5c parity — not prod-only): in `docker-compose.yml`, the proxy
@@ -547,6 +547,38 @@ shipped behavior and ADR-0025 unresolved.
 - **Risk / notes:** this task exists so `security.tls_enabled`'s fail-fast guard (ADR-0038,
   landed pre-M8) has a real termination point to point operators at — until this task ships, the
   documented answer for "how do I expose the admin API" is "you can't yet, only loopback."
+- **Status:** `app/proxy/nginx.dev-{a,b}.conf` (TLS termination only) and
+  `app/proxy/nginx.prod-{a,b}.conf` (TLS + optional-mTLS: `/health` exempted, every other path
+  403s without a valid client cert) added, chosen via `AskUserQuestion` (nginx over Caddy).
+  `app/proxy/gen-certs.sh` generates a dev CA + server + client cert at compose-up time into a
+  named `certs` volume (chosen over committing fixed certs, also via `AskUserQuestion`) — a
+  one-off `gen-certs` service in `docker-compose.yml` runs it; prod's `certs` volume is
+  operator-provisioned (no gen-certs step there, matching real-cert-from-secrets-manager
+  intent). Both compose files gained `proxy-a`/`proxy-b` sidecars using
+  `network_mode: "service:node-a"`/`"service:node-b"` (reaches the node's loopback admin
+  listener directly; port mappings `8443:443`/`8444:443` moved onto the owning node service
+  since a `network_mode: service:x` service can't declare its own `ports:`). The acceptance
+  command passes in both files: dev TLS proxy returns `READY` through `--cacert <dev-ca>`; prod
+  proxy returns 200 on `/health` and 403 on `POST /studies` with no client cert presented.
+  **A real, previously-invisible P2P lifecycle bug was found and fixed while proving this end-
+  to-end (ADR-0064, human-approved before implementing):** real Docker container-to-container
+  timing (as opposed to every existing test's `127.0.0.1`/near-zero-latency setup) exposed a
+  startup race where node-a's bootstrap dial could complete a handshake round-trip before its
+  own ledger connection was live, causing a valid handshake to be rejected — and that rejection
+  never closed the connection, so the existing redial-on-`ConnectionClosed` logic never fired,
+  leaving node-a stuck at `peers: 0` forever. Fixed by calling `swarm.disconnect_peer_id(peer)`
+  on every handshake-rejection path in `handle_inbound_request`/`handle_outbound_handshake_
+  response` (`crates/medmesh-transport/src/node_loop.rs`), reusing the already-tested redial
+  path. Confirmed via `cargo test -p medmesh-transport` (no regressions in the existing
+  handshake/reconnection/membership-gate/peer-discovery/swarm-connectivity tests) and two
+  independent fresh `docker compose down -v && up` cycles, both reaching `{"mode":"READY",
+  "peers":1}` on both nodes reliably. A second bug was found in `.claude/scripts/verify.sh`
+  itself: the dev smoke block's teardown used `down -v`, deleting the `certs` volume the prod
+  mTLS block's own comment said it reused — fixed by dropping `-v` from the dev block's
+  teardown (final cleanup now happens via `-v` on the prod block's teardown instead). Also
+  fixed the unrelated Windows/Git-Bash `MSYS_NO_PATHCONV` path-mangling bug affecting every
+  `docker run .../certs/...` invocation in the gate. Full gate green end-to-end
+  (`verify: OK`), including both new proxy smoke checks.
 
 ### T4 — Security review + key lifecycle checks
 - **Precondition:** T1.
